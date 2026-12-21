@@ -30,7 +30,6 @@
 #include <algorithm>
 #include <atomic>
 #include <limits>
-#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -63,51 +62,20 @@ struct ActivityFilterProxyModel::Parameters {
     QTimeZone timezone;
     bool operator==(const Parameters&) const = default;
 };
-struct ActivityFilterProxyModel::State {
-    std::shared_ptr<const activityview::Hold> input, previous, previous_input;
+struct ActivityFilterProxyModel::FilterResult {
+    std::shared_ptr<const activityview::Hold> input;
     std::shared_ptr<activityview::Snapshot> result;
     Parameters parameters;
     CAmount available{0}, pending{0};
-    QString pending_text, error;
+    QString pending_text;
     WorkReport work;
-    void clear() {
-        input.reset(); previous.reset(); previous_input.reset(); result.reset();
-        parameters = {};
-    }
-};
-struct ActivityFilterProxyModel::SharedState {
-    std::mutex mutex;
-    bool closed{false};
-    std::shared_ptr<Job> ready;
-    std::function<void()> notify;
-    void publish(const std::shared_ptr<Job>& job) {
-        { std::lock_guard lock{mutex}; if (closed) return; ready = job; }
-        try { notify(); } catch (...) { /* The shared state retains the actual outcome until the next UI turn or close. */ }
-    }
-};
-struct ActivityFilterProxyModel::Job {
-    std::shared_ptr<State> owner;
-    std::shared_ptr<walletopening::Session> opening;
-    std::shared_ptr<SharedState> shared_state;
-    std::shared_ptr<std::atomic_bool> cancelled{std::make_shared<std::atomic_bool>(false)};
-    quint64 generation{0}, settings{0};
-
-    execution::SubmitResult post(std::function<void()> work, std::function<void(std::exception_ptr)> failed)
-    {
-        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
-        const auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue();
-        const bool accepted = queue && queue->post([work = std::move(work), failed = std::move(failed)] {
-            try { work(); } catch (...) { if (failed) failed(std::current_exception()); }
-        });
-        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
-    }
 };
 
 ActivityFilterProxyModel::ActivityFilterProxyModel(QObject* parent) : ActivityFilterProxyModel(Services{}, parent) {}
 ActivityFilterProxyModel::ActivityFilterProxyModel(Services services, QObject* parent)
-    : QAbstractProxyModel(parent), m_services(std::move(services)), m_shared(std::make_shared<SharedState>())
+    : QAbstractProxyModel(parent), m_services(std::move(services))
 {
-    if (!m_services.post) m_services.post = guithread::QueuedPost();
+    m_services.post = guithread::ReliablePost(m_services.post ? std::move(m_services.post) : guithread::QueuedPost());
     if (!m_services.today) m_services.today = [] { return QDate::currentDate(); };
     if (!m_services.write) m_services.write = WriteCsv;
     m_date_observed = m_services.today();
@@ -115,8 +83,6 @@ ActivityFilterProxyModel::ActivityFilterProxyModel(Services services, QObject* p
     if (!m_services.names_locale) m_services.names_locale = QmlNamesLocale;
     if (!m_services.timezone) m_services.timezone = QTimeZone::systemTimeZone;
     if (auto* app = QCoreApplication::instance()) app->installEventFilter(this);
-    const QPointer<ActivityFilterProxyModel> observer{this};
-    m_shared->notify = [post = m_services.post, observer] { post([observer] { if (observer) observer->receive(); }); };
     m_start_timer.setSingleShot(true);
     connect(&m_start_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::start);
     connect(&m_date_timer, &QTimer::timeout, this, &ActivityFilterProxyModel::refreshDate);
@@ -132,8 +98,8 @@ void ActivityFilterProxyModel::close()
     m_start_timer.stop(); m_date_timer.stop(); m_scheduled = false;
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear();
-    if (m_job) m_job->cancelled->store(true);
-    { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; m_shared->ready.reset(); }
+    if (m_filter_task) m_filter_task->close();
+    if (m_copy_task) m_copy_task->close();
     if (!m_in_update) finishClose();
 }
 void ActivityFilterProxyModel::finishClose()
@@ -148,14 +114,15 @@ void ActivityFilterProxyModel::finishClose()
     auto applied_input = std::exchange(m_applied_input, {});
     auto context = std::exchange(m_context, {});
     m_context_txid.clear();
-    auto job = std::exchange(m_job, {});
+    m_filter_task.reset();
+    m_copy_task.reset();
     // Accepted file export operations retain their own actual outcomes.
     auto chooser_snapshot = std::exchange(m_chooser_snapshot, {});
     m_chooser_source.clear(); m_chooser_id.clear();
     if (m_export_operation) m_export_operation->dispose();
     execution::DropOffGui(cleanup, std::tuple{
         std::move(items), std::move(row_index), std::move(current), std::move(input),
-        std::move(applied_input), std::move(context), std::move(job), std::move(chooser_snapshot)});
+        std::move(applied_input), std::move(context), std::move(chooser_snapshot)});
 }
 int ActivityFilterProxyModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : static_cast<int>(m_items.size()); }
 QModelIndex ActivityFilterProxyModel::index(int row, int column, const QModelIndex& parent) const {
@@ -191,7 +158,6 @@ QModelIndex ActivityFilterProxyModel::mapFromSource(const QModelIndex& source) c
 void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* model)
 {
     if (m_closed) return;
-    if (m_source_intent == std::numeric_limits<quint64>::max()) { close(); return; }
     const auto source_intent = ++m_source_intent;
     const bool target_requested = model != nullptr;
     const QPointer<QAbstractItemModel> target{model};
@@ -208,8 +174,9 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* model)
     if (!alive || m_closed || m_source_intent != source_intent || (target_requested && !target)) return;
     for (const auto& connection : m_source_connections) disconnect(connection);
     m_source_connections.clear();
-    ++m_generation; if (m_job) m_job->cancelled->store(true);
-    m_job.reset();
+    ++m_generation;
+    if (m_filter_task) { m_filter_task->close(); m_filter_task.reset(); }
+    if (m_copy_task) { m_copy_task->close(); m_copy_task.reset(); }
     const QPointer<ActivityFilterProxyModel> observer{this};
     m_in_update = true; beginResetModel(); if (!observer) return;
     m_items.clear(); m_row_index.clear(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear();
@@ -220,6 +187,12 @@ void ActivityFilterProxyModel::setSourceModel(QAbstractItemModel* model)
     endResetModel(); if (!observer) return; m_in_update = false;
     if (m_closed) { finishClose(); return; }
     if (auto* provider = qobject_cast<activityview::Source*>(target.data())) {
+        if (auto opening = provider->opening()) {
+            if (auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue()) {
+                m_filter_task = std::make_unique<execution::AsyncTask>(queue, std::function<void()>{}, m_services.post);
+                m_copy_task = std::make_unique<execution::AsyncTask>(queue, std::function<void()>{}, m_services.post);
+            }
+        }
         m_source_connections = provider->observeActivity(this, [this] { sourceChanged(); });
         m_source_connections << connect(target, &QObject::destroyed, this, [this] { sourceChanged(); });
     }
@@ -235,15 +208,16 @@ void ActivityFilterProxyModel::sourceChanged()
     if (exportChoosing() && (!m_chooser_source || m_chooser_source != sourceModel())) cancelExport();
     if (!alive || m_closed) return;
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
-    if (!provider && (m_current || m_job || m_input)) {
+    if (!provider && (m_current || (m_filter_task && m_filter_task->busy()) || m_input)) {
         if (m_in_update) {
             const QPointer<ActivityFilterProxyModel> observer{this}; QTimer::singleShot(0, this, [observer] { if (observer) observer->sourceChanged(); }); return;
         }
-        if (m_job) m_job->cancelled->store(true);
+        if (m_filter_task) { m_filter_task->close(); m_filter_task.reset(); }
+        if (m_copy_task) { m_copy_task->close(); m_copy_task.reset(); }
         m_start_timer.stop(); m_scheduled = false;
         const QPointer<ActivityFilterProxyModel> observer{this};
         m_in_update = true; beginResetModel(); if (!observer) return;
-        m_items.clear(); m_row_index.clear(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear(); m_job.reset();
+        m_items.clear(); m_row_index.clear(); m_current.reset(); m_input.reset(); m_applied_input.reset(); m_context.reset(); m_context_txid.clear();
         m_transactions = m_requests = 0; m_pending_total = m_available_max_amount = 0; m_pending_text.clear();
         endResetModel(); if (!observer) return; m_in_update = false;
         if (m_closed) { finishClose(); return; }
@@ -270,57 +244,99 @@ void ActivityFilterProxyModel::reload()
 {
     if (m_closed) return;
     ++m_generation; m_scheduled = true;
-    if (!m_job) m_start_timer.start(0);
+    m_start_timer.start(0);
     const QPointer<ActivityFilterProxyModel> observer{this};
     m_services.post([observer] { if (observer && !observer->m_closed) Q_EMIT observer->stateChanged(); });
 }
 void ActivityFilterProxyModel::start()
 {
-    if (m_closed || m_job || !m_scheduled) return;
+    if (m_closed || !m_scheduled) return;
     m_scheduled = false;
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     const auto opening = provider ? provider->opening() : nullptr;
     if (!m_input || !opening) { Q_EMIT stateChanged(); return; }
-    auto owner = std::make_shared<State>();
-    auto job = std::make_shared<Job>(); job->owner = owner;
-    job->opening = opening;
-    job->shared_state = m_shared; job->generation = m_generation; job->settings = m_settings_generation;
-    owner->input = m_input; owner->previous = m_current; owner->previous_input = m_applied_input;
-    // Capture the GUI-only app names locale here before posting to Domain.
+    if (!m_filter_task) {
+        if (auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue()) {
+            m_filter_task = std::make_unique<execution::AsyncTask>(queue, std::function<void()>{}, m_services.post);
+            m_copy_task = std::make_unique<execution::AsyncTask>(queue, std::function<void()>{}, m_services.post);
+        }
+    }
+    if (!opening->updatesOpen() || !m_filter_task) {
+        m_error = tr("Activity could not be filtered. Try again.");
+        Q_EMIT stateChanged();
+        return;
+    }
+    const auto generation = m_generation;
+    const auto settings = m_settings_generation;
     const QLocale names_locale = m_services.names_locale();
-    owner->parameters = {m_search_text, m_date_filter, m_type_filters, m_display_unit, m_min_amount, m_max_amount, m_services.today(), m_range_start, m_range_end, m_group_by, {}, names_locale, {}};
-    // Locale/timezone lookup and address normalization are Domain work.
-    const auto locale = m_services.locale; const auto timezone = m_services.timezone;
-    m_job = job;
-    const auto started = job->post([job, locale, timezone] { job->owner->parameters.locale = locale(); job->owner->parameters.timezone = timezone(); step(job); },
-        [job](std::exception_ptr) { job->owner->error = tr("Activity filtering failed."); job->shared_state->publish(job); });
-    if (!started) { owner->error = tr("Activity could not be filtered. Try again."); m_shared->publish(job); }
+    Parameters parameters{m_search_text, m_date_filter, m_type_filters, m_display_unit, m_min_amount, m_max_amount,
+        m_services.today(), m_range_start, m_range_end, m_group_by, {}, names_locale, {}};
+    const auto locale = m_services.locale;
+    const auto timezone = m_services.timezone;
+    auto input = m_input;
+    auto previous = m_current;
+    auto previous_input = m_applied_input;
+    const bool started = m_filter_task->replace(
+        [input = std::move(input), previous = std::move(previous), previous_input = std::move(previous_input),
+         parameters = std::move(parameters), generation, locale, timezone](const std::atomic_bool& cancel) mutable {
+            parameters.locale = locale();
+            parameters.timezone = timezone();
+            return computeFilter(std::move(input), std::move(previous), std::move(previous_input),
+                std::move(parameters), generation, cancel);
+        },
+        [this, generation, settings](std::shared_ptr<FilterResult> result) {
+            if (m_closed || !result) return;
+            if (result->parameters.date >= Today && result->parameters.date <= ThisYear &&
+                result->parameters.today != m_services.today()) {
+                refreshDate();
+            }
+            if (generation != m_generation) return;
+            applyResult(generation, settings, std::move(result));
+        },
+        [this, generation](std::exception_ptr) {
+            if (m_closed || generation != m_generation) return;
+            m_error = tr("Activity filtering failed.");
+            Q_EMIT stateChanged();
+        });
+    if (!started && !m_closed) {
+        m_error = tr("Activity could not be filtered. Try again.");
+        Q_EMIT stateChanged();
+    }
 }
-void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
+std::shared_ptr<ActivityFilterProxyModel::FilterResult> ActivityFilterProxyModel::computeFilter(
+    std::shared_ptr<const activityview::Hold> input,
+    std::shared_ptr<const activityview::Hold> previous,
+    std::shared_ptr<const activityview::Hold> previous_input,
+    Parameters parameters,
+    quint64 generation,
+    const std::atomic_bool& cancel)
 {
-    if (job->cancelled->load()) return;
-    auto& owner = *job->owner;
+    if (cancel.load()) return {};
+    auto out = std::make_shared<FilterResult>();
+    out->input = std::move(input);
+    out->parameters = std::move(parameters);
+    auto& owner = *out;
     if (owner.parameters.date == DateAll || owner.parameters.date == CustomRange) owner.parameters.today = {};
     owner.parameters.search = owner.parameters.search.trimmed();
     // Grouped display addresses are canonicalized only after validation.
     // Ordinary notes retain their internal whitespace semantics.
     if (owner.input->snapshot->canonical_address) owner.parameters.search = owner.input->snapshot->canonical_address(owner.parameters.search);
-    owner.result = std::make_shared<activityview::Snapshot>(); owner.result->revision = job->generation;
+    owner.result = std::make_shared<activityview::Snapshot>(); owner.result->revision = generation;
     owner.result->canonical_address = owner.input->snapshot->canonical_address;
     owner.result->opening = owner.input->snapshot->opening; owner.result->raw = owner.input->snapshot->raw;
     owner.result->display_context = std::make_shared<const Parameters>(owner.parameters);
-    const auto policy = owner.previous && owner.previous->snapshot->display_context
-        ? std::static_pointer_cast<const Parameters>(owner.previous->snapshot->display_context) : nullptr;
-    owner.work.delta = policy && *policy == owner.parameters && owner.previous_input &&
-        owner.input->snapshot->delta_base.lock() == owner.previous_input->snapshot && owner.input->snapshot->statistics_valid;
+    const auto policy = previous && previous->snapshot->display_context
+        ? std::static_pointer_cast<const Parameters>(previous->snapshot->display_context) : nullptr;
+    owner.work.delta = policy && *policy == owner.parameters && previous_input &&
+        owner.input->snapshot->delta_base.lock() == previous_input->snapshot && owner.input->snapshot->statistics_valid;
     size_t used{0}; ++owner.work.turns;
     if (owner.work.delta) {
-        owner.result->rows = owner.previous->snapshot->rows;
-        owner.result->items = owner.previous->snapshot->items;
-        const auto& prev_index = owner.previous->snapshot->row_index;
+        owner.result->rows = previous->snapshot->rows;
+        owner.result->items = previous->snapshot->items;
+        const auto& prev_index = previous->snapshot->row_index;
         bool positions_shifted{false};
         for (const auto& id : owner.input->snapshot->changed_ids) {
-            if (job->cancelled->load()) return;
+            if (cancel.load()) return {};
             const auto found = owner.input->snapshot->rows.find(id);
             ++used; ++owner.work.examined;
             activityview::SharedRow prepared;
@@ -383,7 +399,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
     } else {
         owner.result->items.reserve(owner.input->snapshot->rows.size());
         for (const auto& [id, row] : owner.input->snapshot->rows) {
-            if (job->cancelled->load()) return;
+            if (cancel.load()) return {};
             ++used; ++owner.work.examined;
             owner.available = std::max(owner.available, Magnitude(row->value(A::NetAmountSatRole).toLongLong()));
             if (!matches(*row, owner.parameters)) continue;
@@ -399,7 +415,7 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
                   });
         owner.work.patches = owner.result->items.size();
     }
-    if (job->cancelled->load()) return;
+    if (cancel.load()) return {};
     owner.result->row_index.reserve(owner.result->items.size());
     activityview::Measure total{};
     for (int i = 0; i < static_cast<int>(owner.result->items.size()); ++i) {
@@ -420,27 +436,13 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
     const auto unit = ExportDisplayUnit(owner.parameters.unit);
     owner.pending_text = QmlBitcoinUnits::formatForDisplay(unit, owner.pending, true) + QLatin1Char(' ') + QmlBitcoinUnits::label(unit, owner.pending);
     owner.work.largestTurn = std::max(owner.work.largestTurn, used);
-    // A committed frame must not retain the preceding frame's cleanup
-    // hold and form an ever-growing history of owners.
-    owner.previous.reset(); owner.previous_input.reset();
-    job->shared_state->publish(job);
+    return out;
 }
-void ActivityFilterProxyModel::receive()
+void ActivityFilterProxyModel::applyResult(quint64 generation, quint64 settings, std::shared_ptr<FilterResult> result)
 {
-    if (m_closed) return;
-    std::shared_ptr<Job> ready;
-    { std::lock_guard lock{m_shared->mutex}; ready = std::exchange(m_shared->ready, {}); }
-    if (!ready || ready != m_job) return;
-    if (ready->owner->parameters.date >= Today && ready->owner->parameters.date <= ThisYear && ready->owner->parameters.today != m_services.today()) refreshDate();
-    if (ready->generation != m_generation) { m_job.reset(); if (m_scheduled) m_start_timer.start(0); return; }
-    if (!ready->owner->error.isEmpty()) { m_error = ready->owner->error; m_job.reset(); Q_EMIT stateChanged(); return; }
-    apply();
-}
-void ActivityFilterProxyModel::apply()
-{
-    if (m_closed || !m_job) return;
-    const auto job = m_job;
-    const auto& owner = *job->owner;
+    Q_UNUSED(generation);
+    if (m_closed || !result) return;
+    const auto& owner = *result;
     const auto& target = owner.result;
     const QPointer<ActivityFilterProxyModel> observer{this};
     const auto rebuild_index = [this] {
@@ -612,8 +614,10 @@ void ActivityFilterProxyModel::apply()
     const bool maximum_changed = m_available_max_amount != owner.available;
     const bool pending_changed = m_pending_total != owner.pending || m_pending_text != owner.pending_text;
     m_available_max_amount = owner.available; m_pending_total = owner.pending; m_pending_text = owner.pending_text;
-    m_applied_settings = job->settings; m_error.clear(); m_job.reset();
-    const auto cleanup = job->opening ? job->opening->cleanupQueue() : nullptr;
+    m_applied_settings = settings; m_error.clear();
+    auto* provider = qobject_cast<activityview::Source*>(sourceModel());
+    const auto opening = provider ? provider->opening() : nullptr;
+    const auto cleanup = opening ? opening->cleanupQueue() : nullptr;
     execution::DropOffGui(cleanup, std::tuple{std::move(prev_applied), std::move(prev_current)});
     if (!observer || m_closed) return;
     Q_EMIT countChanged(); if (!observer || m_closed) return;
@@ -855,7 +859,7 @@ bool ActivityFilterProxyModel::beginExport()
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     const auto opening = provider ? provider->opening() : nullptr;
     if (m_closed || exportBusy() || busy() || m_source_deferred || !sourceModel() || !m_current || !opening ||
-        !opening->available() || m_chooser_sequence == std::numeric_limits<quint64>::max()) {
+        !opening->available()) {
         m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return false;
     }
     m_chooser_snapshot = m_current; m_chooser_source = sourceModel(); m_chooser_unit = m_display_unit;
@@ -915,7 +919,7 @@ QString ActivityFilterProxyModel::exportResultText() const
 }
 quint64 ActivityFilterProxyModel::startExport(const QString& path, std::shared_ptr<const activityview::Hold> snapshot, int unit, bool captured)
 {
-    if (m_closed || exportBusy() || (!captured && busy()) || !snapshot || path.isEmpty() || path.size() > 4096 || m_export_req_id == std::numeric_limits<quint64>::max()) {
+    if (m_closed || exportBusy() || (!captured && busy()) || !snapshot || path.isEmpty() || path.size() > 4096) {
         m_export_rejected = true; m_export_error = tr("Activity is not ready to export yet."); Q_EMIT exportChanged(); return 0;
     }
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
@@ -966,26 +970,18 @@ bool ActivityFilterProxyModel::copyRowMenuRawTransaction()
     if (m_closed || !m_context || m_context_txid.size() != 64 || !m_context->snapshot->raw) return false;
     auto* provider = qobject_cast<activityview::Source*>(sourceModel());
     const auto opening = provider ? provider->opening() : nullptr;
-    if (!opening || !opening->available()) return false;
-    struct Copy { std::shared_ptr<const activityview::Hold> snapshot; std::shared_ptr<const QString> text; };
-    auto value = std::make_shared<Copy>();
-    value->snapshot = m_context;
+    if (!opening || !opening->available() || !opening->updatesOpen() || !m_copy_task) return false;
+    auto snapshot = m_context;
     const auto txid = m_context_txid;
-    const auto cleanup = opening->cleanupQueue();
-    const QPointer<ActivityFilterProxyModel> observer{this};
-    const auto complete = [value, cleanup, observer](std::shared_ptr<const QString> text) {
-        value->text = std::move(text);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [value, cleanup, observer]() mutable {
-            const bool copied = value->text && !value->text->isEmpty() && QGuiApplication::clipboard();
-            if (copied) QGuiApplication::clipboard()->setText(*value->text);
-            execution::DropOffGui(cleanup, std::move(value));
-            if (observer && !observer->m_closed) Q_EMIT observer->copyFinished(copied, copied ? QString{} : tr("The raw transaction could not be copied."));
-        }, Qt::QueuedConnection);
-    };
-    const auto work = [value, txid] { return std::make_shared<const QString>(value->snapshot->snapshot->raw(txid)); };
-    const auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue();
-    if (!opening->updatesOpen() || !queue) return false;
-    return queue->post([work, complete] {
-        try { complete(work()); } catch (...) { complete({}); }
-    });
+    return m_copy_task->replace(
+        [snapshot = std::move(snapshot), txid] { return snapshot->snapshot->raw(txid); },
+        [this](QString text) {
+            if (m_closed) return;
+            const bool copied = !text.isEmpty() && QGuiApplication::clipboard();
+            if (copied) QGuiApplication::clipboard()->setText(text);
+            Q_EMIT copyFinished(copied, copied ? QString{} : tr("The raw transaction could not be copied."));
+        },
+        [this](std::exception_ptr) {
+            if (!m_closed) Q_EMIT copyFinished(false, tr("The raw transaction could not be copied."));
+        });
 }

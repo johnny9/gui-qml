@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_TRANSACTIONACTIVITYMODEL_H
 #define BITCOIN_QML_MODELS_TRANSACTIONACTIVITYMODEL_H
 
+#include <qml/asynctask.h>
 #include <qml/models/transaction.h>
 #include <qml/models/activitysnapshot.h>
 #include <qml/models/activityreader.h>
@@ -191,14 +192,25 @@ private:
     static void prepareDetails(activityview::Snapshot& view, QVariantMap details, int unit, const Row& original_row);
     static QVariantMap buildDetails(const QString& txid, const Row& row, const Snapshot& snapshot,
                                    const std::shared_ptr<const walletrequests::Snapshot>& requests, int unit, bool full);
-    struct State;
-    struct Job;
-    struct SharedState;
-    static void planned(const std::shared_ptr<Job>& job);
-    static void readCompleted(const std::shared_ptr<Job>& job);
-    static void project(const std::shared_ptr<Job>& job);
-    void receive();
-    void applySnapshot();
+    struct ProjectInput {
+        std::shared_ptr<const Snapshot> core;
+        std::shared_ptr<const activityview::Hold> previous;
+        std::shared_ptr<const walletrequests::Snapshot> requests;
+        walletopening::Opening opening;
+        int unit{0};
+        quint64 revision{0};
+    };
+    struct ActiveRun {
+        Work work;
+        quint64 snapshot_generation{0}, revision{0}, native_revision{0};
+        bool poll_only{false};
+    };
+    static std::shared_ptr<const activityview::Snapshot> projectSnapshot(
+        const ProjectInput& input, const std::atomic_bool& cancel);
+    void launchProjection(ActiveRun run, std::shared_ptr<const Snapshot> core_result, bool skip_unchanged);
+    void onReadDone(ActiveRun run, std::shared_ptr<const Snapshot> core_result);
+    void onWorkFailed(const ActiveRun& run, QString error);
+    void applySnapshot(std::shared_ptr<const activityview::Snapshot> view);
     void finishClose();
     void armPoll();
 
@@ -207,11 +219,10 @@ private:
     const std::shared_ptr<walletopening::Session> m_opening;
     Services m_services;
     const std::shared_ptr<backup::FileGuard> m_export_installs;
-    std::shared_ptr<SharedState> m_shared;
-    std::shared_ptr<Job> m_active;
+    std::unique_ptr<execution::AsyncTask> m_read_task;
+    std::unique_ptr<execution::AsyncTask> m_project_task;
     std::shared_ptr<const Snapshot> m_core_state;
     activityreader::Revisions m_reader_revisions;
-    std::shared_ptr<void> m_core_hold;
     quint64 m_snapshot_generation{0}, m_work_revision{0};
     std::shared_ptr<const activityview::Hold> m_published;
     std::vector<activityview::Entry> m_items;
@@ -220,7 +231,6 @@ private:
     int m_transaction_count{0}, m_request_count{0};
     Work m_pending;
     bool m_work_pending{false};
-    std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
     quint64 m_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false}, m_poll_only{false}, m_in_model_update{false};
     QString m_load_error;

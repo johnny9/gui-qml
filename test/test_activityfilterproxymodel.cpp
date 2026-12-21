@@ -579,8 +579,6 @@ void ActivityFilterProxyModelTests::chooserCaptureKeepsTheOriginalSnapshotAndUni
     QVERIFY(proxy.copyRowMenuRawTransaction());
     proxy.closeRowMenu();
     advance();
-    QCOMPARE(copied.size(), 0);
-    advance();
     QCOMPARE(copied.size(), 1);
     QVERIFY(copied.front().front().toBool());
     QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("0123456789abcdef"));

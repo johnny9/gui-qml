@@ -636,7 +636,8 @@ void TransactionActivityModelTests::manualProjectionWaitsForOutcomeAndGuiDeliver
     const auto tx = MakeTx({{50'000, false}}, {{49'000, true}}); original->put(tx);
     ManualActivityFixture fixture{env, original}; auto* model = fixture.activity.get();
     QCoreApplication::processEvents(); QVERIFY(model->loading()); QCOMPARE(model->rowCount(), 0);
-    fixture.worker.drain(); QCOMPARE(model->rowCount(), 0); // Completed Domain/Core work has no GUI side effects.
+    fixture.worker.drain(); QCOMPARE(model->rowCount(), 0); // Completed Core read has no GUI side effects.
+    env.publishAll(); fixture.worker.drain(); QCOMPARE(model->rowCount(), 0); // Completed Pool projection has no GUI side effects.
     env.publishAll(); QCoreApplication::processEvents(); QCOMPARE(model->transactionCount(), 1); QVERIFY(!model->loading());
     QVERIFY(fixture.poll); const auto stale_deadline = fixture.poll;
     model->stop(); stale_deadline(); fixture.worker.drain(); env.publishAll();
@@ -780,7 +781,11 @@ void TransactionActivityModelTests::manualStatusSnapshotPublishesOnlyAtGuiBounda
     QCoreApplication::processEvents();
     QVERIFY(model->loading());
     fixture.worker.drain();
-    // Native and Domain work completed, but no GUI publication occurred.
+    // Native read completed, but no GUI publication occurred.
+    QCOMPARE(model->index(0).data(Model::DepthRole).toInt(), 2);
+    QVERIFY(model->loading());
+    env.publishAll();
+    fixture.worker.drain();
     QCOMPARE(model->index(0).data(Model::DepthRole).toInt(), 2);
     QVERIFY(model->loading());
     env.publishAll();
@@ -812,7 +817,6 @@ void TransactionActivityModelTests::pollTicksDoNotSupersedeHeldStatusRead()
     QVERIFY(fixture.poll_clock.due.has_value());
     QVERIFY(fixture.poll_clock.advance(std::chrono::milliseconds{1000}));
     QCoreApplication::processEvents();
-    QVERIFY(fixture.worker.step(execution::WorkerKind::Pool));
     auto held_read = fixture.worker.take(execution::WorkerKind::Pool);
     QVERIFY(held_read);
     QSemaphore read_finished;

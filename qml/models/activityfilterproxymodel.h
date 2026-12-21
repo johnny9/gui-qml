@@ -17,6 +17,7 @@
 #include <QAbstractProxyModel>
 #include <QTimer>
 #include <QPointer>
+#include <qml/asynctask.h>
 #include <qml/models/activitysnapshot.h>
 #include <qml/models/activityexportoperation.h>
 #include <qml/guithread.h>
@@ -96,7 +97,7 @@ public:
     explicit ActivityFilterProxyModel(QObject* parent = nullptr);
     ActivityFilterProxyModel(Services services, QObject* parent = nullptr);
     ~ActivityFilterProxyModel() override;
-    bool busy() const { return m_scheduled || bool(m_job) || m_source_loading; }
+    bool busy() const { return m_scheduled || (m_filter_task && m_filter_task->busy()) || m_source_loading; }
     bool hasApplied() const { return bool(m_current); }
     QString error() const { return m_error.isEmpty() ? m_source_error : m_error; }
     bool exportChoosing() const { return bool(m_chooser_snapshot); }
@@ -206,17 +207,20 @@ Q_SIGNALS:
 
 private:
     struct Parameters;
-    struct State;
-    struct Job;
-    struct SharedState;
+    struct FilterResult;
     quint64 startExport(const QString& path, std::shared_ptr<const activityview::Hold> snapshot, int unit, bool captured);
     void reload();
     void start();
-    void receive();
-    void apply();
+    void applyResult(quint64 generation, quint64 settings, std::shared_ptr<FilterResult> result);
     void finishClose();
     void sourceChanged();
-    static void step(const std::shared_ptr<Job>& job);
+    static std::shared_ptr<FilterResult> computeFilter(
+        std::shared_ptr<const activityview::Hold> input,
+        std::shared_ptr<const activityview::Hold> previous,
+        std::shared_ptr<const activityview::Hold> previous_input,
+        Parameters parameters,
+        quint64 generation,
+        const std::atomic_bool& cancel);
     static bool comesBefore(const activityview::Row& a, const activityview::Row& b);
     static bool typeMatches(const activityview::Row& row, TypeFilter type);
     static bool dateMatches(qint64 timestamp, const Parameters& parameters);
@@ -224,8 +228,8 @@ private:
     static QString typeLabel(const activityview::Row& row);
     static activityview::Row present(const activityview::Row& row, const Parameters& parameters);
     Services m_services;
-    std::shared_ptr<SharedState> m_shared;
-    std::shared_ptr<Job> m_job;
+    std::unique_ptr<execution::AsyncTask> m_filter_task;
+    std::unique_ptr<execution::AsyncTask> m_copy_task;
     std::shared_ptr<const activityview::Hold> m_current, m_input, m_applied_input;
     std::vector<activityview::Entry> m_items;
     std::unordered_map<QString, int> m_row_index;
