@@ -123,7 +123,7 @@ private Q_SLOTS:
     void changedRecordCannotBeSilentlyReboundAtPreparation()
     {
         Fixture f; auto operation = std::unique_ptr<ShareOperation>{f.context->copyUri()};
-        ++f.ports.records.at(17).revision; f.ports.epoch->advance(); f.ports.drain();
+        ++f.ports.records.at(17).revision; f.ports.advanceEpoch(); f.ports.drain();
         QCOMPARE(f.ports.clipboard, 0); QCOMPARE(operation->error(), requestshare::Error::Changed);
     }
     void firstInputRevocationPreventsCopyBeforeTheEditedProjectionArrives()
@@ -139,11 +139,11 @@ private Q_SLOTS:
         ReceiveEditorCallbacks ports; PaymentRequestEditorModel editor{17, 2, false, ports.editors()}; ports.drain();
         RequestSharingModel context{17, ports.sharing(), editor.sharingInputGuard(), nullptr, editor.sharingInputEpoch()};
         context.setActive(true); ports.drain();
-        QVERIFY(context.canCopyUri()); const auto epoch = editor.sharingInputEpoch()->value.load();
+        QVERIFY(context.canCopyUri()); const auto epoch = editor.sharingInputEpoch()->load();
         // The note is never part of the shared request.
         editor.privateNote()->edit("private only"); QVERIFY(context.canCopyUri()); ports.drain();
         QVERIFY(editor.dirty()); QVERIFY(!editor.publicDirty()); QVERIFY(context.canCopyUri());
-        QCOMPARE(editor.sharingInputEpoch()->value.load(), epoch);
+        QCOMPARE(editor.sharingInputEpoch()->load(), epoch);
         auto copied = std::unique_ptr<ShareOperation>{context.copyUri()}; ports.drain();
         QCOMPARE(ports.clipboard, 1); QVERIFY(copied->result().performed);
         editor.message()->edit("public edit"); ports.drain();
@@ -215,7 +215,10 @@ private Q_SLOTS:
     {
         auto view = std::make_shared<requestshare::View>(); view->view_id.store(UINT64_MAX);
         QVERIFY(!view->setActive(true)); QCOMPARE(view->interest.load(), requestshare::View::Interest::Closed);
-        auto epoch = std::make_shared<ChangeCounter>(); epoch->value.store(UINT64_MAX); epoch->advance(); QVERIFY(epoch->closed.load());
+        auto epoch = std::make_shared<std::atomic<uint64_t>>(UINT64_MAX);
+        auto active_view = std::make_shared<requestshare::View>(); active_view->input_counter = epoch;
+        QVERIFY(active_view->setActive(true));
+        QVERIFY(!active_view->active(active_view->view_id.load(), UINT64_MAX));
     }
     void choosingAndOverwriteConsentHoldNoBackgroundLease()
     {

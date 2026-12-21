@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletsend.h>
+#include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/models/signertransaction.h>
 #include <qml/psbtsignatures.h>
@@ -811,10 +812,12 @@ void ApprovalService::publish(const std::shared_ptr<State>& state, const Notify&
 
 execution::SubmitResult ApprovalService::reviewChanged(uint64_t review_id, uint64_t view_revision)
 {
-    if (!m_opening || m_close_requested.load()) return {execution::Rejection::Closed};
+    if (!m_opening || m_close_requested.load() || !m_opening->available()) return {execution::Rejection::Closed};
+    const auto opening = m_opening;
     const auto state = m_state;
     const auto notify = m_notify;
-    return m_opening->postDomain([state, notify, review_id, view_revision] {
+    const bool accepted = opening->utilityQueue()->post([opening, state, notify, review_id, view_revision] {
+        if (!opening->available()) return;
         if (state->closed || (review_id < state->current_review) ||
             (review_id == state->current_review && view_revision < state->current_view)) return;
         if (state->current_review == review_id && state->current_view == view_revision) return;
@@ -843,6 +846,7 @@ execution::SubmitResult ApprovalService::reviewChanged(uint64_t review_id, uint6
         ++state->sequence;
         publish(state, notify);
     });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t review_id, uint64_t view_revision,
@@ -851,10 +855,12 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
     if (!m_opening || m_close_requested.load() || attempt_id == 0 || !retained_request)
         return {execution::Rejection::Invalid};
     const auto opening = m_opening;
+    if (!opening->available()) return {execution::Rejection::Closed};
     const auto state = m_state;
     const auto notify = m_notify;
-    return opening->postDomain([opening, state, notify, attempt_id, review_id, view_revision,
+    const bool accepted = opening->utilityQueue()->post([opening, state, notify, attempt_id, review_id, view_revision,
                                 retained_request = std::move(retained_request)]() mutable {
+        if (!opening->available()) return;
         const auto reject = [&](Error error, ApprovalPhase phase = ApprovalPhase::Failed) {
             state->attempt_id = attempt_id;
             state->attempt_review = review_id;
@@ -974,15 +980,18 @@ execution::SubmitResult ApprovalService::request(uint64_t attempt_id, uint64_t r
             finish(std::move(value));
         }
     });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 execution::SubmitResult ApprovalService::close()
 {
     if (m_close_requested.exchange(true)) return {execution::Rejection::Invalid};
-    if (!m_opening) return {execution::Rejection::Closed};
+    if (!m_opening || !m_opening->available()) return {execution::Rejection::Closed};
+    const auto opening = m_opening;
     const auto state = m_state;
     const auto notify = m_notify;
-    return m_opening->postDomain([state, notify] {
+    const bool accepted = opening->utilityQueue()->post([opening, state, notify] {
+        if (!opening->available()) return;
         if (state->closed) return;
         state->closed = true;
         state->publishable = false;
@@ -997,5 +1006,6 @@ execution::SubmitResult ApprovalService::close()
         ++state->sequence;
         publish(state, notify);
     });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 } // namespace walletsigning

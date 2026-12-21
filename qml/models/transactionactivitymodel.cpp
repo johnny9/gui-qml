@@ -5,6 +5,7 @@
 #include <qml/models/transactionactivitymodel.h>
 #include <key_io.h>
 #include <qml/models/backupio.h>
+#include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/guithread.h>
 #include <qml/walletrequests.h>
@@ -328,19 +329,21 @@ void TransactionActivityModel::schedulePreview()
     job->hold_guard = std::move(held); job->selected = m_detail_txid; job->unit = m_display_unit;
     job->detail_generation = m_detail_generation; job->snapshot_generation = m_snapshot_generation;
     owner->input = m_core_state; owner->previous = m_published; owner->requests = m_wallet_model->receiveRequests()->snapshot();
-    m_opening->postDomain([job] {
-        if (job->cancelled->load()) return;
-        const auto& snapshot = *job->owner->input; const auto found = snapshot.records.constFind(job->selected);
-        const auto row = job->owner->previous->snapshot->rows.find(QStringLiteral("tx:") + job->selected);
-        if (found == snapshot.records.cend() || row == job->owner->previous->snapshot->rows.end()) return;
-        Snapshot value = snapshot; value.detail_txid = job->selected; value.raw_transaction.clear(); value.flow_resolved = false; value.can_bump = false;
-        interfaces::WalletTx cached{}; cached.tx = found->transaction; cached.debit = found->activity.wallet_debit;
-        cached.txin_is_mine = found->inputs_mine; cached.txout_is_mine = found->outputs_mine; cached.txout_is_change = found->outputs_change;
-        value.flow = BuildTransactionFlow(cached, {}, true);
-        auto view = std::make_shared<activityview::Snapshot>(); view->selected_txid = job->selected; view->raw = job->owner->previous->snapshot->raw;
-        prepareDetails(*view, buildDetails(job->selected, *row->second, value, job->owner->requests, job->unit, true), job->unit, *row->second);
-        job->owner->preview = view->selected_details; job->owner->preview_view = std::move(view); job->shared_state->publish(job, true);
-    }, [] {}, {});
+    m_opening->utilityQueue()->post([job] {
+        try {
+            if (job->cancelled->load()) return;
+            const auto& snapshot = *job->owner->input; const auto found = snapshot.records.constFind(job->selected);
+            const auto row = job->owner->previous->snapshot->rows.find(QStringLiteral("tx:") + job->selected);
+            if (found == snapshot.records.cend() || row == job->owner->previous->snapshot->rows.end()) return;
+            Snapshot value = snapshot; value.detail_txid = job->selected; value.raw_transaction.clear(); value.flow_resolved = false; value.can_bump = false;
+            interfaces::WalletTx cached{}; cached.tx = found->transaction; cached.debit = found->activity.wallet_debit;
+            cached.txin_is_mine = found->inputs_mine; cached.txout_is_mine = found->outputs_mine; cached.txout_is_change = found->outputs_change;
+            value.flow = BuildTransactionFlow(cached, {}, true);
+            auto view = std::make_shared<activityview::Snapshot>(); view->selected_txid = job->selected; view->raw = job->owner->previous->snapshot->raw;
+            prepareDetails(*view, buildDetails(job->selected, *row->second, value, job->owner->requests, job->unit, true), job->unit, *row->second);
+            job->owner->preview = view->selected_details; job->owner->preview_view = std::move(view); job->shared_state->publish(job, true);
+        } catch (...) {}
+    });
 }
 void TransactionActivityModel::schedule()
 {
@@ -405,8 +408,10 @@ void TransactionActivityModel::startWork()
     owner->input = m_core_state; owner->previous = m_published;
     owner->requests = m_wallet_model->receiveRequests()->snapshot();
     m_active = job; m_work_pending = true; m_poll_only = job->poll_only;
-    const auto accepted = m_opening->postDomain([job] { planned(job); }, [] {},
-        [job](std::exception_ptr) { job->owner->error = tr("Activity planning could not be completed."); job->shared_state->publish(job); });
+    const bool accepted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job] {
+        try { planned(job); }
+        catch (...) { job->owner->error = tr("Activity planning could not be completed."); job->shared_state->publish(job); }
+    });
     if (!accepted) { owner->error = tr("Activity could not be updated. Try again."); m_shared->publish(job); }
 }
 void TransactionActivityModel::planned(const std::shared_ptr<Job>& job)
@@ -813,9 +818,10 @@ quint64 TransactionActivityModel::requestCopyRawTransaction(const QString& txid)
             if (observer && !observer->m_stopped && observer->m_opening->updatesOpen()) Q_EMIT observer->copyFinished(copy_id, copied, copied ? QString{} : tr("The raw transaction could not be copied."));
         }, Qt::QueuedConnection);
     };
-    const auto submitted = m_opening->postDomain([job, txid] {
-        return std::make_shared<const QString>(job->owner->previous->snapshot->raw(txid));
-    }, complete, [complete](std::exception_ptr) { complete({}); }, execution::WorkClass::Action);
+    const bool submitted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job, txid, complete] {
+        try { complete(std::make_shared<const QString>(job->owner->previous->snapshot->raw(txid))); }
+        catch (...) { complete({}); }
+    });
     return submitted ? copy_id : 0;
 }
 
@@ -835,12 +841,17 @@ quint64 TransactionActivityModel::requestEntryDetails(const QString& side, int r
         { std::lock_guard lock{job->shared_state->mutex}; if (job->shared_state->closed) return; job->shared_state->entry = job; }
         try { job->shared_state->notify(); } catch (...) { }
     };
-    const auto accepted = m_opening->postDomain([job, side, row] {
-        const auto& snapshot = *job->owner->previous->snapshot;
-        const auto entries = side == QLatin1String("inputs") ? snapshot.full_inputs : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
-        auto lines = std::make_shared<const QVariantList>(FlowEntryDocument(entries->at(row)));
-        auto view = std::make_shared<activityview::Snapshot>(); view->entry_document = std::move(lines); job->owner->view = std::move(view);
-    }, publish, [job, publish](std::exception_ptr) { job->owner->error = tr("The entry details could not be prepared."); publish(); });
+    const bool accepted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job, side, row, publish] {
+        try {
+            const auto& snapshot = *job->owner->previous->snapshot;
+            const auto entries = side == QLatin1String("inputs") ? snapshot.full_inputs : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
+            auto lines = std::make_shared<const QVariantList>(FlowEntryDocument(entries->at(row)));
+            auto view = std::make_shared<activityview::Snapshot>(); view->entry_document = std::move(lines); job->owner->view = std::move(view);
+            publish();
+        } catch (...) {
+            job->owner->error = tr("The entry details could not be prepared."); publish();
+        }
+    });
     if (!accepted) { m_entry_active.reset(); m_entry_error = tr("Entry details could not be loaded. Try again."); Q_EMIT entryDetailsChanged(); return 0; }
     Q_EMIT entryDetailsChanged(); return copy_id;
 }

@@ -198,7 +198,7 @@ private:
     const std::shared_ptr<std::atomic_size_t> m_loading_in_flight{std::make_shared<std::atomic_size_t>(0)};
     const std::shared_ptr<std::atomic_size_t> m_status_in_flight{std::make_shared<std::atomic_size_t>(0)};
     std::atomic_bool m_closed{false};
-    const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};
+    const std::shared_ptr<std::atomic<uint64_t>> m_source_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::atomic<uint64_t> m_checked_revision{0};
     std::atomic<uint64_t> m_payment_epoch{0};
     std::mutex m_mutex; // bounded incoming/update only; never held across effects

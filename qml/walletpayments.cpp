@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletpayments.h>
+#include <qml/executor.h>
 #include <qml/offguideleter.h>
 
 #include <key_io.h>
@@ -361,8 +362,10 @@ bool Reader::settled() const
 
 execution::SubmitResult Reader::onSnapshot(Consumer consumer)
 {
+    if (!m_opening->available()) return {execution::Rejection::Closed};
     const auto self = shared_from_this();
-    return m_opening->postDomain([self, consumer = std::move(consumer)]() mutable {
+    const bool accepted = m_opening->utilityQueue()->post([self, consumer = std::move(consumer)]() mutable {
+        if (!self->m_opening->available()) return;
         std::shared_ptr<const Snapshot> replay;
         {
             std::lock_guard lock{self->m_mutex};
@@ -372,6 +375,7 @@ execution::SubmitResult Reader::onSnapshot(Consumer consumer)
         }
         if (consumer && replay && self->settled()) consumer(std::move(replay));
     });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 void Reader::schedule()
@@ -383,7 +387,10 @@ void Reader::schedule()
         m_scheduled = true;
     }
     const auto self = shared_from_this();
-    if (!m_opening->postDomain([self] { self->plan(); })) {
+    const bool accepted = m_opening->available() && m_opening->utilityQueue()->post([self] {
+        if (self->m_opening->available()) self->plan();
+    });
+    if (!accepted) {
         { std::lock_guard lock{m_mutex}; m_scheduled = false; }
         failed(Status::Rejected);
     }

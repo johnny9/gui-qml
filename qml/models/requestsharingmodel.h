@@ -87,7 +87,7 @@ public:
     enum State { Inactive, Active, Closed };
     Q_ENUM(State)
     RequestSharingModel(int64_t id, requestshare::Services services, std::shared_ptr<std::atomic_bool> input = {}, QObject* parent = nullptr,
-        std::shared_ptr<ChangeCounter> input_counter = {});
+        std::shared_ptr<std::atomic<uint64_t>> input_counter = {});
     ~RequestSharingModel() override;
     QString requestId() const { return QString::number(m_request_id); }
     State phase() const;

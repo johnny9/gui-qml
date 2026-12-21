@@ -469,7 +469,14 @@ private Q_SLOTS:
         int shown{0};
         bool prepared_on_core{false}, queried_on_utility{false};
         paymentimport::ReviewServices services;
-        services.observe = opening->statusPost(execution::Queue::Utility);
+        services.observe = [opening](std::shared_ptr<execution::Task> task) -> execution::SubmitResult {
+            if (!opening->updatesOpen()) return {execution::Rejection::Closed};
+            const bool accepted = opening->utilityQueue()->post([task = std::move(task)] {
+                task->execute();
+                task->deliver();
+            });
+            return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        };
         services.dispose = [opening](auto work) { return opening->cleanupValues(std::move(work)); };
         services.hold = [opening](auto cleanup) { return opening->holdDeletion(std::move(cleanup)); };
         services.view = target_info.revision;

@@ -6,7 +6,6 @@
 #include <qml/core_settings.h>
 #include <qml/executor.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <common/args.h>
 #include <interfaces/chain.h>
@@ -86,6 +85,13 @@ Metadata ReadMetadata(interfaces::Wallet& wallet, const Session::Preferences& pr
     return metadata;
 }
 
+constexpr uint64_t CLOSED_EPOCH{std::numeric_limits<uint64_t>::max()};
+void AdvanceEpoch(std::atomic<uint64_t>& epoch)
+{
+    auto old = epoch.load();
+    while (old != CLOSED_EPOCH && !epoch.compare_exchange_weak(old, old + 1)) {}
+}
+
 execution::SubmitResult PostUtility(execution::WorkerQueue& queue, std::function<void()> work)
 {
     const bool accepted = queue.post([work = std::move(work)] {
@@ -106,7 +112,6 @@ Session::Session(std::shared_ptr<std::atomic_bool> closed, Notify notify, Prefer
       m_io_queue(queues.io ? queues.io : m_outcomes),
       m_snapshot_deleter(std::make_shared<execution::OffGuiDeleter>(m_cleanup_queue)),
       m_native_deleter(std::make_shared<execution::OffGuiDeleter>(queues.native_cleanup ? queues.native_cleanup : m_cleanup_queue)),
-      m_outcome_delivery(std::make_shared<execution::OutcomeQueue>(m_outcomes)),
       m_stop_work(std::move(queues.stop_work))
 {
     assert(m_cleanup_queue && m_core_queue && m_outcomes && m_io_queue && m_stop_work);
@@ -250,7 +255,7 @@ void Session::close()
 {
     std::lock_guard lock{m_mutex};
     m_actions_closed.store(true);
-    m_source_epoch->closed.store(true);
+    m_source_epoch->store(CLOSED_EPOCH);
 }
 
 bool Session::acceptAction()
@@ -264,37 +269,6 @@ bool Session::acceptAction()
 bool Session::control(std::function<void()> effect)
 {
     return bool(PostUtility(*m_outcomes, std::move(effect)));
-}
-
-execution::SubmitResult Session::postDomain(std::function<void()> work, execution::WorkClass kind)
-{
-    if (kind == execution::WorkClass::Action ? !acceptAction() : !available()) return {execution::Rejection::Closed};
-    const auto self = shared_from_this();
-    auto run = [self, work = std::move(work), kind] {
-        // Accepted command planning must consume its outcome even after close.
-        if (kind == execution::WorkClass::Action || self->available()) work();
-    };
-    return PostUtility(*m_outcomes, std::move(run));
-}
-
-execution::SubmitResult Session::postDomainTask(std::shared_ptr<execution::Task> packet, execution::WorkClass)
-{
-    if (!updatesOpen()) return {execution::Rejection::Closed};
-    return PostUtility(*m_outcomes, [packet = std::move(packet)] {
-        packet->execute();
-        packet->deliver();
-    });
-}
-
-std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> Session::statusPost(
-    execution::Queue queue_kind)
-{
-    assert(queue_kind == execution::Queue::Core || queue_kind == execution::Queue::Utility);
-    return [self = shared_from_this(), queue_kind](std::shared_ptr<execution::Task> packet) {
-        if (queue_kind == execution::Queue::Utility) return self->postDomainTask(std::move(packet), execution::WorkClass::Read);
-        if (!self->updatesOpen()) return execution::SubmitResult{execution::Rejection::Closed};
-        return self->postCore(std::move(packet));
-    };
 }
 
 std::function<bool(std::function<void()>)> Session::readPost()
@@ -368,9 +342,9 @@ uint64_t Session::transactionRevision() const
 std::function<bool()> Session::statusGuard() const
 {
     const auto epoch = m_source_epoch;
-    const auto expected = epoch->value.load();
+    const auto expected = epoch->load();
     return [epoch, expected, started = available(), closed = m_closed, shutdown = m_shutdown_gate, unloaded = m_native_events.unloaded] {
-        return started && epoch->current(expected) && !closed->load() && (!shutdown || !shutdown->load()) && (!unloaded || !unloaded->load());
+        return started && expected != CLOSED_EPOCH && epoch->load() == expected && !closed->load() && (!shutdown || !shutdown->load()) && (!unloaded || !unloaded->load());
     };
 }
 
@@ -415,23 +389,32 @@ interfaces::Wallet& Session::nativeWallet() const
 execution::SubmitResult Session::postCore(std::shared_ptr<execution::Task> packet)
 {
     if (!packet) return {execution::Rejection::Invalid};
-    struct StrandTask final : execution::Task {
-        std::shared_ptr<const Session> session;
-        std::shared_ptr<execution::Task> inner;
-        StrandTask(std::shared_ptr<const Session> owner, std::shared_ptr<execution::Task> task)
-            : session(std::move(owner)), inner(std::move(task)) {}
-        void execute() override
+    if (!m_outcomes->reserveSlot()) return {execution::Rejection::Closed};
+    struct Reserved {
+        std::shared_ptr<execution::WorkerQueue> queue;
+        explicit Reserved(std::shared_ptr<execution::WorkerQueue> q) : queue(std::move(q)) {}
+        Reserved(const Reserved&) = delete;
+        Reserved& operator=(const Reserved&) = delete;
+        ~Reserved() { if (queue) queue->cancelReservation(); }
+        void post(std::function<void()> fn)
         {
-            ActiveStrandScope active{session.get()};
-            inner->execute();
+            auto target = std::exchange(queue, {});
+            if (!target->postReserved(std::move(fn))) std::terminate();
         }
-        void deliver() override { inner->deliver(); }
-        void notStarted(execution::NotStarted::Cause cause) override { inner->notStarted(cause); }
     };
-    // Reserve Utility delivery before starting Core work. A rejected Core
-    // submission releases the reservation with no completed packet.
-    return m_outcome_delivery->post(*m_core_queue,
-        std::make_shared<StrandTask>(shared_from_this(), std::move(packet)));
+    auto reserved = std::make_shared<Reserved>(m_outcomes);
+    const auto self = shared_from_this();
+    const bool accepted = m_core_queue->post([self, packet = std::move(packet), reserved]() mutable {
+        {
+            ActiveStrandScope active{self.get()};
+            try { packet->execute(); } catch (...) {}
+        }
+        reserved->post([packet = std::move(packet)]() mutable {
+            try { packet->deliver(); } catch (...) {}
+        });
+    });
+    if (!accepted) return {execution::Rejection::Transport};
+    return {execution::Rejection::None};
 }
 
 execution::SubmitResult Session::planAction(const std::shared_ptr<const Action>& action,
@@ -461,9 +444,9 @@ void Session::onTransactions(Transactions consumer)
     }
     // Covers an event between native subscription and consumer installation,
     // including a Domain update that had already copied the old consumer.
-    if (consumer && seed.transaction_revision && !postDomain([consumer = std::move(consumer), seed] {
-        consumer(seed.transaction_revision, seed.transactions, true);
-    })) {
+    if (consumer && seed.transaction_revision && (!available() || !PostUtility(*m_outcomes, [self = shared_from_this(), consumer = std::move(consumer), seed] {
+        if (self->available()) consumer(seed.transaction_revision, seed.transactions, true);
+    }))) {
         {
             std::lock_guard lock{m_mutex};
             m_pending.rescan = true;
@@ -578,7 +561,7 @@ bool Session::cleanup(Resources& resources)
 
 void Session::enqueueEvent(int kind, const Txid& txid, ChangeType change)
 {
-    m_source_epoch->advance();
+    AdvanceEpoch(*m_source_epoch);
     if (kind == 3) m_native_events.observeUnload();
     std::shared_ptr<Resources> resources;
     {

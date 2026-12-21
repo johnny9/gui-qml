@@ -50,7 +50,7 @@ struct RequestImageExportOperation::Work : std::enable_shared_from_this<Work> {
     std::optional<requestshare::Source> expected;
     Work(int64_t request_id, requestshare::Services ports, std::shared_ptr<requestshare::View> interest, std::shared_ptr<Cell> result)
         : id(request_id), services(std::move(ports)), view(std::move(interest)), view_id(view->view_id.load()),
-          input_revision(view->input_counter ? view->input_counter->value.load() : 0), cell(std::move(result)) {}
+          input_revision(view->input_counter ? view->input_counter->load() : 0), cell(std::move(result)) {}
     void notice() { cell->notify(); }
     void finish(RequestImageExportError::Code error, requestshare::Error source_error = requestshare::Error::None,
                 bool written = false, bool unknown = false)

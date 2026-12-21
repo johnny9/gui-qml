@@ -2,11 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/asynctask.h>
 #include <qml/core_settings.h>
 #include <qml/executor.h>
 #include <qml/models/walletmodel.h>
 #include <qml/offguideleter.h>
-#include <qml/snapshotquery.h>
 #include <qml/walletopening.h>
 #include <test/mocks/walletmodelservices.h>
 #include <test/mocks/walletsession.h>
@@ -304,28 +304,31 @@ private Q_SLOTS:
 
     void corePacketRetiresOnUtilityWhenDeliveryFinishesFirst()
     {
-        struct Packet final : execution::Task {
-            std::thread::id& delivered;
+        struct Tracked {
             std::thread::id& destroyed;
-            Packet(std::thread::id& delivered, std::thread::id& destroyed) : delivered(delivered), destroyed(destroyed) {}
-            void execute() override {}
-            void notStarted(execution::NotStarted::Cause) override { QFAIL("Accepted packet was cancelled"); }
-            void deliver() override { delivered = std::this_thread::get_id(); }
-            ~Packet() override { destroyed = std::this_thread::get_id(); }
+            explicit Tracked(std::thread::id& destroyed) : destroyed(destroyed) {}
+            ~Tracked() { destroyed = std::this_thread::get_id(); }
         };
-        std::function<void()> core;
+        std::deque<std::function<void()>> core;
         execution::Executor executor{[&](Queue queue_kind, execution::UtilityWorker, std::function<void()> turn) {
-            if (queue_kind == Queue::Core) core = std::move(turn);
+            if (queue_kind == Queue::Core) core.push_back(std::move(turn));
             else std::thread(std::move(turn)).join();
             return true;
         }};
         auto opening = MakeWalletSession(executor, [] {});
+        QVERIFY(opening->start(std::make_shared<StubWallet>()));
+        QVERIFY(!core.empty());
+        auto startup = std::move(core.front()); core.pop_front();
+        startup();
         std::thread::id delivered, destroyed;
-        const auto post = opening->statusPost(Queue::Core);
-        QVERIFY(post);
-        QVERIFY(post(std::make_shared<Packet>(delivered, destroyed)));
-        QVERIFY(core);
-        core();
+        {
+            auto tracked = std::make_shared<Tracked>(destroyed);
+            QVERIFY(opening->read([](interfaces::Wallet&) { return 1; },
+                [&, tracked = std::move(tracked)](int) { delivered = std::this_thread::get_id(); }));
+        }
+        QVERIFY(!core.empty());
+        auto work = std::move(core.front()); core.pop_front();
+        work();
         QVERIFY(delivered != std::thread::id{});
         QVERIFY(delivered != std::this_thread::get_id());
         QVERIFY(destroyed == delivered);
@@ -989,13 +992,11 @@ private Q_SLOTS:
         };
         std::function<void()> work_drained;
         bool destroyed{false}, stopped{false};
-        bool observation_ran{false}, observation_cancelled{false}, domain_observation_ran{false};
+        bool observation_ran{false}, observation_cancelled{false};
         bool follow_up_planned{false};
         bool values_retired{false};
         bool retained_value_retired{false};
         int reads{0};
-        std::optional<int> domain_value;
-        bool domain_failure{false};
         std::optional<std::string> result, follow_up;
         auto session = std::make_shared<walletopening::Session>(
             std::make_shared<std::atomic_bool>(false), [] {}, walletopening::Session::Preferences{},
@@ -1018,25 +1019,35 @@ private Q_SLOTS:
         QVERIFY(startup && startup->metadata);
 
         if (!reject_core) {
-            int reads{0}, notices{0};
-            const auto query = std::make_shared<execution::SnapshotQuery<int>>([&] { return ++reads; }, [&] { ++notices; },
-                session->statusPost());
-            query->request();
-            query->request();
+            int task_reads{0}, notices{0};
+            std::optional<int> published;
+            std::deque<std::function<void()>> gui;
+            execution::AsyncTask query{
+                session->readPost(),
+                [] {},
+                [&](std::function<void()> turn) { gui.push_back(std::move(turn)); }};
+            const auto run_query = [&] {
+                auto value = std::make_shared<int>(0);
+                query.refresh([&, value] { *value = ++task_reads; }, [&, value] { published = *value; ++notices; });
+            };
+            run_query();
+            run_query();
             QVERIFY(step(effects));
-            QCOMPARE(reads, 1);
+            QCOMPARE(task_reads, 1);
             QCOMPARE(notices, 0);
-            QVERIFY(step(outcomes));
+            QVERIFY(!gui.empty());
+            auto first_gui = std::move(gui.front()); gui.pop_front();
+            first_gui();
             QCOMPARE(notices, 1);
-            const auto first = query->take();
-            QVERIFY(first && first->snapshot);
-            QCOMPARE(*first->snapshot, 1);
+            QCOMPARE(published, std::optional<int>{1});
             QVERIFY(step(effects));
-            QCOMPARE(reads, 2);
-            query->close();
-            QVERIFY(step(outcomes));
+            QCOMPARE(task_reads, 2);
+            query.close();
+            while (!gui.empty()) {
+                auto turn = std::move(gui.front()); gui.pop_front();
+                turn();
+            }
             QCOMPARE(notices, 1);
-            QVERIFY(!query->take());
         }
 
         session->requestClose();
@@ -1075,10 +1086,6 @@ private Q_SLOTS:
         QCOMPARE(posted.rejection, reject_core ? execution::Rejection::Transport : execution::Rejection::None);
         if (!reject_core) {
             QVERIFY(session->cleanupValues([&] { values_retired = true; }));
-            QVERIFY(session->postDomain([&] { domain_observation_ran = true; }));
-            QVERIFY(session->postDomain([] { return 42; }, [&](int value) { domain_value = value; }, {}));
-            QVERIFY(session->postDomain([] { throw std::runtime_error{"value work failed"}; }, [] {},
-                [&](std::exception_ptr error) { domain_failure = bool(error); }));
             QVERIFY(session->read([&](interfaces::Wallet&) {
                 observation_ran = true;
                 return true;
@@ -1088,7 +1095,7 @@ private Q_SLOTS:
         }
         session->stop(false, [&] { stopped = true; });
         QVERIFY(!session->startAction());
-        QCOMPARE(session->postDomain([] {}, [] {}, {}).rejection, execution::Rejection::Closed);
+        QVERIFY(!session->readPost()([] {}));
         QVERIFY(!work_drained);
         action.reset();
         QVERIFY(!destroyed);
@@ -1103,9 +1110,6 @@ private Q_SLOTS:
             while (step(outcomes)) {}
             QCOMPARE(result, std::optional<std::string>{"original"});
             QVERIFY(!observation_ran && observation_cancelled);
-            QVERIFY(!domain_observation_ran);
-            QCOMPARE(domain_value, std::optional<int>{42});
-            QVERIFY(domain_failure);
             QVERIFY(values_retired);
             QVERIFY(!destroyed);
             QVERIFY(follow_up_planned);
@@ -1724,14 +1728,14 @@ private Q_SLOTS:
     void closedOpeningDiscardsQueuedObservationButConsumesAdmittedDomainAction()
     {
         Fixture fixture; fixture.start();
-        int domain_runs{0}, actions{0};
-        QVERIFY(fixture.session->postDomain([&] { ++domain_runs; }));
-        QVERIFY(fixture.session->postDomain([&] { ++actions; }, execution::WorkClass::Action));
-        fixture.session->close();
+        int read_runs{0}, actions{0};
+        QVERIFY(fixture.session->read([&](interfaces::Wallet&) { ++read_runs; return 0; }, [](int) {}));
+        QVERIFY(fixture.session->actionPost()([&] { ++actions; }));
+        fixture.session->dispose();
         fixture.commands.drain();
-        QCOMPARE(domain_runs, 0); QCOMPARE(actions, 1);
-        QCOMPARE(fixture.session->postDomain([] {}).rejection, execution::Rejection::Closed);
-        QCOMPARE(fixture.session->postDomain([] {}, execution::WorkClass::Action).rejection, execution::Rejection::Closed);
+        QCOMPARE(read_runs, 0); QCOMPARE(actions, 1);
+        QCOMPARE(fixture.session->read([](interfaces::Wallet&) { return 0; }, [](int) {}).rejection, execution::Rejection::Closed);
+        QVERIFY(!fixture.session->actionPost()([] {}));
     }
     void originalActionFailureAndForeignPermitsHaveDistinctOutcomes()
     {
@@ -2292,45 +2296,39 @@ private Q_SLOTS:
 
         // Call on Session's Utility/control lane must throw.
         bool utility_threw{false};
-        QVERIFY(alpha.session->statusPost(Queue::Utility)(execution::MakeTask(
-            [&] {
-                try {
-                    (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
-                } catch (const std::logic_error&) {
-                    utility_threw = true;
-                }
-            },
-            [] {}, {})));
+        QVERIFY(alpha.session->utilityQueue()->post([&] {
+            try {
+                (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+            } catch (const std::logic_error&) {
+                utility_threw = true;
+            }
+        }));
         alpha.commands.drain();
         QVERIFY(utility_threw);
 
         // Call on a DIFFERENT Session's Core strand must throw.
         bool cross_session_threw{false};
-        QVERIFY(beta.session->statusPost(Queue::Core)(execution::MakeTask(
-            [&] {
-                QVERIFY(beta.session->onCoreStrand());
-                QVERIFY(!alpha.session->onCoreStrand());
-                try {
-                    (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
-                } catch (const std::logic_error&) {
-                    cross_session_threw = true;
-                }
-            },
-            [] {}, {})));
+        QVERIFY(beta.session->readPost()([&] {
+            QVERIFY(beta.session->onCoreStrand());
+            QVERIFY(!alpha.session->onCoreStrand());
+            try {
+                (void)alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+            } catch (const std::logic_error&) {
+                cross_session_threw = true;
+            }
+        }));
         beta.commands.drain();
         QVERIFY(cross_session_threw);
 
         // Call on Session's own Core strand succeeds, and returns nullopt if closed mid-task.
         std::optional<std::string> observed;
         std::optional<std::string> after_dispose{"sentinel"};
-        QVERIFY(alpha.session->statusPost(Queue::Core)(execution::MakeTask(
-            [&] {
-                QVERIFY(alpha.session->onCoreStrand());
-                observed = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
-                alpha.session->dispose();
-                after_dispose = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
-            },
-            [] {}, {})));
+        QVERIFY(alpha.session->readPost()([&] {
+            QVERIFY(alpha.session->onCoreStrand());
+            observed = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+            alpha.session->dispose();
+            after_dispose = alpha.session->readOnStrand([](interfaces::Wallet& wallet) { return wallet.getWalletName(); });
+        }));
         alpha.commands.drain();
         QVERIFY(observed.has_value());
         QCOMPARE(*observed, std::string{"original"});

@@ -148,7 +148,7 @@ public:
     RequestPaymentModel* payments() { return &m_payments; }
     void setReceivedPayments(ReceivedPaymentsModel* reader) { m_payments.setReader(reader); }
     std::shared_ptr<std::atomic_bool> sharingInputGuard() const { return m_sharing_input; }
-    std::shared_ptr<ChangeCounter> sharingInputEpoch() const { return m_sharing_epoch; }
+    std::shared_ptr<std::atomic<uint64_t>> sharingInputEpoch() const { return m_sharing_epoch; }
     Q_INVOKABLE void save();
     Q_INVOKABLE void discard();
     Q_INVOKABLE void requestClose();
@@ -185,7 +185,7 @@ private:
     TextEditClosePrompt* m_prompt{nullptr};
     TextEditError m_immediate_error;
     const std::shared_ptr<std::atomic_bool> m_sharing_input{std::make_shared<std::atomic_bool>(false)};
-    const std::shared_ptr<ChangeCounter> m_sharing_epoch{std::make_shared<ChangeCounter>()};
+    const std::shared_ptr<std::atomic<uint64_t>> m_sharing_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::array<bool, 3> m_text_invalid{};
     requestedit::Inputs m_inputs;
     uint64_t m_input{0}, m_pending_save{0}, m_next_save{0}, m_seen_rejection{0}, m_seen_result{0}, m_seen_keep{0};

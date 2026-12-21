@@ -5,7 +5,6 @@
 #ifndef BITCOIN_QML_WALLETOPENING_H
 #define BITCOIN_QML_WALLETOPENING_H
 
-#include <qml/changecounter.h>
 #include <qml/models/backupstate.h>
 
 #include <qml/execution.h>
@@ -29,7 +28,7 @@
 #include <vector>
 
 namespace interfaces { class Chain; class Node; }
-namespace execution { class WorkerQueue; class OffGuiDeleter; class OutcomeQueue; }
+namespace execution { class WorkerQueue; class OffGuiDeleter; }
 
 namespace walletopening {
 using Source = std::variant<std::shared_ptr<interfaces::Wallet>, std::unique_ptr<interfaces::Wallet>>;
@@ -169,7 +168,7 @@ public:
     std::shared_ptr<interfaces::Wallet> borrowForTesting() const;
     bool onCoreStrand() const;
     // Execute a synchronous wallet read while already running on this
-    // Session's Core strand (for example inside statusPost()). Throws
+    // Session's Core strand (for example inside readPost()). Throws
     // std::logic_error if invoked off-strand or on another Session's strand.
     // Returns std::nullopt when the opening is closed or unloaded.
     template <typename Work>
@@ -192,8 +191,6 @@ public:
     std::shared_ptr<execution::WorkerQueue> utilityQueue() const { return m_outcomes; }
     std::shared_ptr<execution::WorkerQueue> ioQueue() const { return m_io_queue; }
     std::shared_ptr<execution::WorkerQueue> cleanupQueue() const { return m_cleanup_queue; }
-    std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> statusPost(
-        execution::Queue queue_kind = execution::Queue::Core);
     std::shared_ptr<std::atomic_bool> closedFlag() const { return m_closed; }
     bool updatesOpen() const { return !m_closed->load() && (!m_shutdown_gate || !m_shutdown_gate->load()) && (!m_native_events.unloaded || !m_native_events.unloaded->load()); }
     bool available() const { return !m_actions_closed.load() && updatesOpen(); }
@@ -221,15 +218,6 @@ public:
     void requestClose();
     void refreshMetadata() { enqueueEvent(4); }
     void retryNotifications() { scheduleRefresh(); }
-    execution::SubmitResult postDomain(std::function<void()> work, execution::WorkClass kind = execution::WorkClass::Read);
-    execution::SubmitResult postDomainTask(std::shared_ptr<execution::Task> packet, execution::WorkClass kind);
-    // Value work with a completion reports its outcome once accepted.
-    template <typename Work, typename Done>
-    execution::SubmitResult postDomain(Work work, Done done, std::function<void(std::exception_ptr)> failed,
-                                       execution::WorkClass kind = execution::WorkClass::Read)
-    {
-        return postDomainTask(execution::MakeTask(std::move(work), std::move(done), std::move(failed)), kind);
-    }
     // Value teardown runs on Utility and needs no GUI delivery.
     execution::SubmitResult cleanupValues(std::function<void()> work);
     // Reserve off-GUI deletion for a native handle or large snapshot. The
@@ -324,8 +312,7 @@ private:
     const NativeEvents m_native_events;
     const std::shared_ptr<execution::WorkerQueue> m_cleanup_queue, m_core_queue, m_outcomes, m_io_queue;
     const std::shared_ptr<execution::OffGuiDeleter> m_snapshot_deleter, m_native_deleter;
-    const std::shared_ptr<execution::OutcomeQueue> m_outcome_delivery;
-    const std::shared_ptr<ChangeCounter> m_source_epoch{std::make_shared<ChangeCounter>()};
+    const std::shared_ptr<std::atomic<uint64_t>> m_source_epoch{std::make_shared<std::atomic<uint64_t>>(0)};
     std::shared_ptr<Resources> m_resources;
     State m_state{m_identity}; // Shared command Domain only
     std::atomic<uint64_t> m_preference_revision{0};

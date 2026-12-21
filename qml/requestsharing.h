@@ -6,7 +6,6 @@
 #include <qml/execution.h>
 #include <qml/guithread.h>
 #include <qml/walletopeningstate.h>
-#include <qml/changecounter.h>
 #include <QImage>
 #include <QObject>
 #include <QString>
@@ -42,7 +41,7 @@ struct View {
     std::atomic<Interest> interest{Interest::Inactive};
     std::atomic<uint64_t> view_id{0};
     std::shared_ptr<std::atomic_bool> input;
-    std::shared_ptr<ChangeCounter> input_counter;
+    std::shared_ptr<std::atomic<uint64_t>> input_counter;
     bool active(uint64_t expected, std::optional<uint64_t> input_revision = {}) const;
     bool setActive(bool active);
     void close();

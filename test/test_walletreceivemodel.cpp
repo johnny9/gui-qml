@@ -78,7 +78,7 @@ private Q_SLOTS:
         Fixture f; f.ports.records.at(17).current = false;
         const auto open = f.open("17"); QVERIFY(open);
         f.ports.execution.drain(); // Hold the old source's GUI delivery.
-        f.ports.records.at(17).current = true; f.ports.epoch->advance(); f.receive->refresh();
+        f.ports.records.at(17).current = true; f.ports.advanceEpoch(); f.receive->refresh();
         f.ports.drain(); QCOMPARE(open->state(), PaymentRequestOpenOperation::State::Opened);
         QCOMPARE(f.ports.writes, 0); QCOMPARE(f.ports.generations, 0);
     }
@@ -222,7 +222,7 @@ private Q_SLOTS:
         QVERIFY(f.receive->useTemplate("17"));
         if (notice_during_read) f.ports.drainWorkers(); else f.ports.drain();
         QVERIFY(f.receive->replacementPending()); QCOMPARE(rejected.count(), 0);
-        f.ports.records.at(17).current = true; f.ports.epoch->advance(); f.receive->refresh(); f.ports.drain();
+        f.ports.records.at(17).current = true; f.ports.advanceEpoch(); f.receive->refresh(); f.ports.drain();
         QCOMPARE(rejected.count(), 0); QVERIFY(!f.receive->replacementPending());
         QCOMPARE(f.receive->editor()->message()->text(), QStringLiteral("original message")); QCOMPARE(f.ports.writes, 0);
     }

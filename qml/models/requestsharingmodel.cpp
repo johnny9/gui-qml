@@ -148,7 +148,7 @@ ShareOperation::ShareOperation(requestshare::Kind kind, int64_t request_id, requ
     const auto work = std::make_shared<Work>();
     work->kind = kind; work->id = request_id; work->services = std::move(services); work->view = std::move(view);
     work->view_id = work->view->view_id.load(); work->cell = m_cell;
-    work->input_revision = work->view->input_counter ? work->view->input_counter->value.load() : 0;
+    work->input_revision = work->view->input_counter ? work->view->input_counter->load() : 0;
     work->expected = std::move(expected);
     const auto scope = requestshare::WorkScope(work->services, /*retain=*/true);
     if (!scope) { work->fail(requestshare::Error::Rejected); return; }
@@ -179,7 +179,7 @@ struct RequestSharingModel::Cache {
     QImage image;
     requestshare::Error qr_error{requestshare::Error::None};
 };
-RequestSharingModel::RequestSharingModel(int64_t id, requestshare::Services services, std::shared_ptr<std::atomic_bool> input, QObject* parent, std::shared_ptr<ChangeCounter> input_counter)
+RequestSharingModel::RequestSharingModel(int64_t id, requestshare::Services services, std::shared_ptr<std::atomic_bool> input, QObject* parent, std::shared_ptr<std::atomic<uint64_t>> input_counter)
     : QObject(parent), m_request_id(id), m_services(std::move(services)), m_view(std::make_shared<requestshare::View>())
 {
     if (parent) m_gui_engine = qmlEngine(parent);

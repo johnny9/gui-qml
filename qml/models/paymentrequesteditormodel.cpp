@@ -9,9 +9,16 @@
 #include <QUuid>
 #include <array>
 #include <algorithm>
+#include <limits>
 #include <mutex>
 
 namespace {
+constexpr uint64_t CLOSED_EPOCH{std::numeric_limits<uint64_t>::max()};
+void AdvanceEpoch(std::atomic<uint64_t>& epoch)
+{
+    auto old = epoch.load();
+    while (old != CLOSED_EPOCH && !epoch.compare_exchange_weak(old, old + 1)) {}
+}
 constexpr std::array<const char*, 4> FIELD_IDS{"label", "message", "note", "amount"};
 QString ErrorText(walletrequests::Error error, bool saved = false) { return walletrequests::ErrorText(error, saved); }
 TextEditError Failure(walletrequests::Error error, bool saved = false)
@@ -331,7 +338,7 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
             if (!m_projecting) edit(i, {field->text()});
         });
         connect(field, &TextEditInput::rejected, this, [this, field, i] {
-            if (i != requestedit::Note) { m_sharing_epoch->advance(); m_sharing_input->store(false); }
+            if (i != requestedit::Note) { AdvanceEpoch(*m_sharing_epoch); m_sharing_input->store(false); }
             m_text_invalid[i] = m_text_invalid[i] || field->available();
             reject(QStringLiteral("edit"), {field->available() ? TextEditError::Invalid : TextEditError::Changed,
                 field->available() ? tr("Correct the rejected text before saving.") : tr("This request field is read only.")});
@@ -340,7 +347,7 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
     // A closed editor ignores its amount; the field is read-only by then.
     connect(&m_amount, &BitcoinAmount::valueEdited, this, [this] {
         if (!available()) return;
-        m_sharing_epoch->advance(); m_amount_edit_intent = true; m_sharing_input->store(false);
+        AdvanceEpoch(*m_sharing_epoch); m_amount_edit_intent = true; m_sharing_input->store(false);
     });
     connect(&m_amount, &BitcoinAmount::inputChanged, this, [this] {
         if (!std::exchange(m_amount_edit_intent, false) || !available()) return;
@@ -352,7 +359,7 @@ PaymentRequestEditorModel::PaymentRequestEditorModel(int64_t id, uint64_t view, 
 
 PaymentRequestEditorModel::~PaymentRequestEditorModel()
 {
-    m_sharing_epoch->closed.store(true);
+    m_sharing_epoch->store(std::numeric_limits<uint64_t>::max());
     m_sharing_input->store(false);
     if (!std::exchange(m_stopped, true)) {
         m_shared->disposed.store(true);
@@ -379,7 +386,7 @@ void PaymentRequestEditorModel::edit(size_t field, requestedit::Value value)
     if (field >= 4) return;
     if (m_input == UINT64_MAX) { reject(QStringLiteral("edit"), {TextEditError::Refused, tr("This editor has reached its revision limit.")}); return; }
     // The private note is not part of the shared request.
-    if (field != requestedit::Note) { m_sharing_epoch->advance(); m_sharing_input->store(false); }
+    if (field != requestedit::Note) { AdvanceEpoch(*m_sharing_epoch); m_sharing_input->store(false); }
     if (field < m_text_invalid.size()) m_text_invalid[field] = value.text.size() > 16'384;
     const uint64_t observed = m_snapshot ? m_snapshot->applied[field] : 0;
     if ((m_inputs[field] && m_inputs[field]->value == value && m_inputs[field]->sequence > observed) ||
@@ -556,7 +563,7 @@ void PaymentRequestEditorModel::discard()
 {
     if (!canDiscard()) { reject(QStringLiteral("discard"), {TextEditError::Refused, tr("This editor cannot discard its current state.")}); return; }
     if (m_input == UINT64_MAX) { reject(QStringLiteral("discard"), {TextEditError::Refused, tr("This editor has reached its revision limit.")}); return; }
-    m_sharing_epoch->advance(); m_sharing_input->store(false);
+    AdvanceEpoch(*m_sharing_epoch); m_sharing_input->store(false);
     const auto input = m_input + 1; const QPointer<PaymentRequestEditorModel> guard{this};
     const bool accepted = submit([input](State& owner) {
         owner.input = std::max(owner.input, input);
@@ -577,7 +584,7 @@ void PaymentRequestEditorModel::requestClose()
 {
     if (phase() == Closed) return;
     if (busy()) { reject(QStringLiteral("requestClose"), {TextEditError::Refused, tr("The save is still in progress.")}); return; }
-    m_sharing_epoch->advance(); m_sharing_input->store(false);
+    AdvanceEpoch(*m_sharing_epoch); m_sharing_input->store(false);
     const auto inputs = m_inputs;
     submit([inputs](State& owner) {
         owner.apply(inputs);
@@ -631,7 +638,7 @@ void PaymentRequestEditorModel::recheck() { submit([](State& owner) { owner.rech
 void PaymentRequestEditorModel::dispose()
 {
     if (std::exchange(m_stopped, true)) return;
-    m_sharing_epoch->closed.store(true);
+    m_sharing_epoch->store(std::numeric_limits<uint64_t>::max());
     m_sharing_input->store(false);
     m_shared->disposed.store(true);
     { const auto state = m_state.lock(); if (state) state->post([](State& owner) { owner.dispose(); }); }

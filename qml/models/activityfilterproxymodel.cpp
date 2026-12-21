@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <qml/bitcoinunits.h>
+#include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/models/transaction.h>
 #include <qml/models/transactionactivitymodel.h>
@@ -110,7 +111,11 @@ struct ActivityFilterProxyModel::Job {
 
     execution::SubmitResult post(std::function<void()> work, std::function<void(std::exception_ptr)> failed)
     {
-        return opening->postDomain(std::move(work), [] {}, std::move(failed));
+        if (!opening->updatesOpen()) return {execution::Rejection::Closed};
+        const bool accepted = opening->utilityQueue()->post([work = std::move(work), failed = std::move(failed)] {
+            try { work(); } catch (...) { if (failed) failed(std::current_exception()); }
+        });
+        return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
     }
 };
 
@@ -898,7 +903,8 @@ bool ActivityFilterProxyModel::copyRowMenuRawTransaction()
         }, Qt::QueuedConnection);
     };
     const auto work = [lifetime, txid] { return std::make_shared<const QString>(lifetime->value->snapshot->snapshot->raw(txid)); };
-    const auto failed = [complete](std::exception_ptr) { complete({}); };
-    const auto started = opening->postDomain(work, complete, failed, execution::WorkClass::Action);
-    return bool(started);
+    if (!opening->updatesOpen()) return false;
+    return opening->utilityQueue()->post([work, complete] {
+        try { complete(work()); } catch (...) { complete({}); }
+    });
 }

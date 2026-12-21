@@ -42,8 +42,9 @@ requestshare::Scope requestshare::WorkScope(const Services& services, bool retai
 
 bool requestshare::View::active(uint64_t expected, std::optional<uint64_t> input_revision) const
 {
+    const uint64_t counter = input_counter ? input_counter->load() : 0;
     return interest.load() == Interest::Active && view_id.load() == expected && (!input || input->load()) &&
-        (!input_counter || (!input_counter->closed.load() && (!input_revision || input_counter->current(*input_revision))));
+        (!input_counter || (counter != std::numeric_limits<uint64_t>::max() && (!input_revision || counter == *input_revision)));
 }
 bool requestshare::View::setActive(bool enabled)
 {

@@ -6,7 +6,6 @@
 #include <qml/offguideleter.h>
 #include <qml/outcomequeue.h>
 #include <qml/snapshotquery.h>
-#include <qml/changecounter.h>
 #include <qml/models/activitysnapshot.h>
 #include <qml/models/feereadstate.h>
 #include <qml/walletlifecyclestate.h>
@@ -393,19 +392,19 @@ private Q_SLOTS:
         auto values = cleanupQueue(env.executor());
         auto delivery = outcomeQueue(env.executor());
         int effects{0}, completed{0}, cancelled{0}, disposed{0}, drained{0};
-        ChangeCounter source;
+        std::atomic<uint64_t> source{0};
         const auto finish = qScopeGuard([&] { env.drain(); });
         auto held = values->hold([&] { ++disposed; });
         QVERIFY(held);
-        QVERIFY(delivery->post(work, MakeTask([&, revision = source.value.load()] {
-            if (!source.current(revision)) throw NotStarted{NotStarted::Cause::Cancelled};
+        QVERIFY(delivery->post(work, MakeTask([&, revision = source.load()] {
+            if (source.load() != revision) throw NotStarted{NotStarted::Cause::Cancelled};
             ++effects;
         }, [&] { ++completed; }, [&, held = std::move(held)](auto error) {
             QCOMPARE(NotStartedCause(error), std::make_optional(NotStarted::Cause::Cancelled));
             ++cancelled;
         })));
         values->close([&] { ++drained; });
-        source.advance();
+        source.fetch_add(1);
         auto stale = env.take(queue_kind);
         QVERIFY(stale);
         stale();
@@ -945,12 +944,12 @@ private Q_SLOTS:
         auto other = env.executor().makeQueue(Queue::Core);
         auto priority = env.executor().makeQueue(Queue::Priority);
         auto outcomes = env.executor().makeQueue(Queue::Utility);
-        ChangeCounter original, revoked;
+        std::atomic<uint64_t> original{0}, revoked{0};
         int effects{0}, completed{0}, cancelled{0};
         const auto finish = qScopeGuard([&] { env.drain(); });
-        const auto submit = [&](WorkerQueue& queue, const ChangeCounter& source) {
-            return postTask(queue, outcomes)(MakeTask([&, revision = source.value.load()] {
-                if (!source.current(revision)) throw NotStarted{NotStarted::Cause::Cancelled};
+        const auto submit = [&](WorkerQueue& queue, const std::atomic<uint64_t>& source) {
+            return postTask(queue, outcomes)(MakeTask([&, revision = source.load()] {
+                if (source.load() != revision) throw NotStarted{NotStarted::Cause::Cancelled};
                 ++effects;
             }, [&] { ++completed; }, [&](auto error) {
                 QCOMPARE(NotStartedCause(error), std::make_optional(NotStarted::Cause::Cancelled));
@@ -961,7 +960,7 @@ private Q_SLOTS:
         QVERIFY(submit(core, revoked));
         QVERIFY(submit(other, revoked));
         QVERIFY(submit(priority, revoked));
-        revoked.advance();
+        revoked.fetch_add(1);
         env.drain();
         QCOMPARE(effects, 1);
         QCOMPARE(completed, 1);
@@ -1005,10 +1004,10 @@ private Q_SLOTS:
         const auto post = postTask(env.core, env.outcomes);
         std::vector<int> effects, outcomes;
         const auto finish = qScopeGuard([&] { env.drain(); });
-        ChangeCounter source;
+        std::atomic<uint64_t> source{0};
         const auto submit = [&](int value, bool check_revision) {
-            return post(MakeTask([&, value, check_revision, revision = source.value.load()] {
-                if (check_revision && !source.current(revision)) throw NotStarted{NotStarted::Cause::Cancelled};
+            return post(MakeTask([&, value, check_revision, revision = source.load()] {
+                if (check_revision && source.load() != revision) throw NotStarted{NotStarted::Cause::Cancelled};
                 effects.push_back(value);
                 return value;
             }, [&](int result) { outcomes.push_back(result); }, [&, value](auto error) {
@@ -1018,7 +1017,7 @@ private Q_SLOTS:
         };
         QVERIFY(submit(1, false));
         QVERIFY(submit(2, true));
-        source.advance();
+        source.fetch_add(1);
         QVERIFY(submit(3, true));
         env.drain();
         QCOMPARE(effects, std::vector<int>({1, 3}));

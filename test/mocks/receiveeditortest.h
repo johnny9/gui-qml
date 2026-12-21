@@ -4,12 +4,12 @@
 #ifndef BITCOIN_QML_TEST_MOCKS_RECEIVEEDITORTEST_H
 #define BITCOIN_QML_TEST_MOCKS_RECEIVEEDITORTEST_H
 #include <qml/models/walletreceivemodel.h>
-#include <qml/changecounter.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 #include <test/mocks/manualexecutor.h>
 
+#include <atomic>
 #include <deque>
+#include <limits>
 #include <map>
 
 /** Controlled public value ports, not a substitute request/editor reducer.
@@ -21,15 +21,37 @@ struct ReceiveEditorCallbacks {
     using Error = walletrequests::Error;
     ManualExecutor execution;
     execution::WorkerQueue file_io{execution.executor().makeQueue(execution::Queue::Utility, execution::UtilityWorker::IO)};
-    const std::shared_ptr<execution::OutcomeQueue> outcomes{std::make_shared<execution::OutcomeQueue>(
-        std::make_shared<execution::WorkerQueue>(execution.executor().makeQueue(execution::Queue::Utility)))};
     ManualExecutor editor_work;
     const std::shared_ptr<execution::OffGuiDeleter> editor_values{std::make_shared<execution::OffGuiDeleter>(
         std::make_shared<execution::WorkerQueue>(editor_work.executor().makeQueue(execution::Queue::Utility)))};
     bool accepting_edits{true};
     std::deque<std::function<void()>> gui;
     const walletopening::Opening opening{std::make_shared<const walletopening::Identity>()};
-    const std::shared_ptr<ChangeCounter> epoch{std::make_shared<ChangeCounter>()};
+    const std::shared_ptr<std::atomic<uint64_t>> epoch{std::make_shared<std::atomic<uint64_t>>(0)};
+    static constexpr uint64_t CLOSED_EPOCH{std::numeric_limits<uint64_t>::max()};
+    void advanceEpoch()
+    {
+        auto old = epoch->load();
+        while (old != CLOSED_EPOCH && !epoch->compare_exchange_weak(old, old + 1)) {}
+    }
+    execution::SubmitResult postOutcome(execution::WorkerQueue& worker, std::shared_ptr<execution::Task> task)
+    {
+        if (!task) return {execution::Rejection::Invalid};
+        if (!execution.outcomes.reserveSlot()) return {execution::Rejection::Closed};
+        const bool accepted = worker.post([this, task = std::move(task)]() mutable {
+            try { task->execute(); } catch (...) {}
+            if (!execution.outcomes.postReserved([task = std::move(task)]() mutable {
+                    try { task->deliver(); } catch (...) {}
+                })) {
+                std::terminate();
+            }
+        });
+        if (!accepted) {
+            execution.outcomes.cancelReservation();
+            return {execution::Rejection::Transport};
+        }
+        return {execution::Rejection::None};
+    }
     std::map<int64_t, Source> records;
     Source draft;
     std::shared_ptr<const walletrequests::AddressRequest> reservation;
@@ -61,8 +83,8 @@ struct ReceiveEditorCallbacks {
         auto value = id == 0 ? draft : records.contains(id) ? records.at(id) : Source{};
         value.view = view; value.loaded = true; value.closed = closed;
         if (id > 0 && !records.contains(id)) { value.id = id; value.current = true; }
-        const auto captured = epoch->value.load();
-        value.permission = [epoch = epoch, captured] { return epoch->current(captured); };
+        const auto captured = epoch->load();
+        value.permission = [epoch = epoch, captured] { return captured != CLOSED_EPOCH && epoch->load() == captured; };
         return value;
     }
     static walletrequests::SharedRecord record(const Source& source)
@@ -113,7 +135,7 @@ struct ReceiveEditorCallbacks {
                             saved.reservation.reset(); records[saved.id] = saved;
                             write_result.actual.record = record(saved);
                         }
-                        epoch->advance();
+                        advanceEpoch();
                     }
                     const bool started = editor_work.outcomes.post([done, write_result = std::move(write_result)] {
                         done(write_result);
@@ -138,7 +160,7 @@ struct ReceiveEditorCallbacks {
             auto task = execution::MakeTask( [this, command, intent, authorized] {
                 walletrequests::Result result;
                 if (command.kind == walletrequests::Kind::ForgetAddress) {
-                    reservation.reset(); draft.reservation.reset(); epoch->advance(); return result;
+                    reservation.reset(); draft.reservation.reset(); advanceEpoch(); return result;
                 }
                 if (intent->revoked->load()) { result.error = Error::Changed; return result; }
                 if (authorized) ++authorizations;
@@ -159,10 +181,10 @@ struct ReceiveEditorCallbacks {
                     if (!preference_saves) result.error = Error::PreferencePersistence;
                 }
                 reservation = intent; draft.reservation = intent; draft.address = address; draft.address_type = type;
-                draft.used = false; draft.current = true; epoch->advance();
+                draft.used = false; draft.current = true; advanceEpoch();
                 return result;
             }, [done = std::move(done)](walletrequests::Result result) { done(result); }, {});
-            const auto submitted = outcomes->post(execution.core, std::move(task));
+            const auto submitted = postOutcome(execution.core, std::move(task));
             return AddressReservationModel::StartResult{intent, {}, submitted.rejection};
         };
         ports.submit = [submit](auto command, auto done) { return submit(std::move(command), std::move(done), false); };
@@ -173,8 +195,8 @@ struct ReceiveEditorCallbacks {
     {
         requestshare::Services ports;
         ports.post = [this](auto turn) { gui.push_back(std::move(turn)); };
-        ports.submit = [this](auto task) { return outcomes->post(execution.outcomes, std::move(task)); };
-        ports.submit_file_io = [this](auto task) { return outcomes->post(file_io, std::move(task)); };
+        ports.submit = [this](auto task) { return postOutcome(execution.outcomes, std::move(task)); };
+        ports.submit_file_io = [this](auto task) { return postOutcome(file_io, std::move(task)); };
         ports.hold = [] { return std::make_shared<int>(); };
         ports.read = [this](int64_t id, auto done) {
             auto task = execution::MakeTask([this, id] {
@@ -189,7 +211,7 @@ struct ReceiveEditorCallbacks {
                 else result.payload = QStringLiteral("bitcoin:bcrt1q-original?amount=0.000001&message=original%20message");
                 return result;
             }, std::move(done), {});
-            return outcomes->post(execution.outcomes, std::move(task));
+            return postOutcome(execution.outcomes, std::move(task));
         };
         ports.render = [](const QString&) { QImage image{21, 21, QImage::Format_RGB32}; image.fill(Qt::black); return image; };
         ports.deliver = [this](requestshare::Kind kind, const QString& text, const QImage& image) {
@@ -226,7 +248,7 @@ struct ReceiveEditorCallbacks {
         publish();
     }
     bool quiescent() { return execution.quiescent() && editor_work.quiescent(); }
-    void useDraft() { draft.used = true; epoch->advance(); }
-    void useSaved(int64_t id) { records.at(id).used = true; ++records.at(id).revision; epoch->advance(); }
+    void useDraft() { draft.used = true; advanceEpoch(); }
+    void useSaved(int64_t id) { records.at(id).used = true; ++records.at(id).revision; advanceEpoch(); }
 };
 #endif // BITCOIN_QML_TEST_MOCKS_RECEIVEEDITORTEST_H

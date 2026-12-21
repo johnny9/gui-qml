@@ -6,6 +6,7 @@
 #include <qml/reviewtracker.h>
 
 #include <qml/bitcoinunits.h>
+#include <qml/executor.h>
 #include <qml/offguideleter.h>
 #include <qml/guithread.h>
 
@@ -253,41 +254,41 @@ void TransactionReviewModel::refreshRecipientDisplay()
         Q_EMIT stateChanged();
         return;
     }
-    const auto submitted = opening->postDomain([lifetime, unit, rows] {
-        *rows = walletreview::FormatRecipients(lifetime->recipients, unit);
-        return rows;
-    }, [post, observer, revision, unit](std::shared_ptr<QVariantList> result) {
-        post([observer, revision, unit, result = std::move(result)] {
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            observer->m_display_unit = unit;
-            observer->m_reviewed_formatted = *result;
-            observer->m_display_lifetime = result;
-            observer->m_update_pending = false;
-            observer->m_update_error.clear();
-            const auto native_unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(unit)));
-            observer->m_amount_amount->setUnit(native_unit);
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            observer->m_fee_amount->setUnit(native_unit);
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            observer->m_total_amount->setUnit(native_unit);
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            Q_EMIT observer->stateChanged();
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            Q_EMIT observer->amountChanged();
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            Q_EMIT observer->feeChanged();
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            Q_EMIT observer->totalChanged();
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            Q_EMIT observer->reviewedRecipientsChanged();
-        });
-    }, [post, observer, revision](std::exception_ptr) {
-        post([observer, revision] {
-            if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
-            observer->m_update_pending = false;
-            observer->m_update_error = tr("Transaction review could not be prepared.");
-            Q_EMIT observer->stateChanged();
-        });
+    const bool submitted = opening->updatesOpen() && opening->utilityQueue()->post([lifetime, unit, rows, post, observer, revision] {
+        try {
+            *rows = walletreview::FormatRecipients(lifetime->recipients, unit);
+            post([observer, revision, unit, result = rows] {
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                observer->m_display_unit = unit;
+                observer->m_reviewed_formatted = *result;
+                observer->m_display_lifetime = result;
+                observer->m_update_pending = false;
+                observer->m_update_error.clear();
+                const auto native_unit = static_cast<BitcoinAmount::Unit>(static_cast<int>(QmlBitcoinUnits::fromDisplayUnit(unit)));
+                observer->m_amount_amount->setUnit(native_unit);
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                observer->m_fee_amount->setUnit(native_unit);
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                observer->m_total_amount->setUnit(native_unit);
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                Q_EMIT observer->stateChanged();
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                Q_EMIT observer->amountChanged();
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                Q_EMIT observer->feeChanged();
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                Q_EMIT observer->totalChanged();
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                Q_EMIT observer->reviewedRecipientsChanged();
+            });
+        } catch (...) {
+            post([observer, revision] {
+                if (!observer || observer->m_closed || (observer->m_opening && !observer->m_opening->updatesOpen()) || observer->m_display_version != revision) return;
+                observer->m_update_pending = false;
+                observer->m_update_error = tr("Transaction review could not be prepared.");
+                Q_EMIT observer->stateChanged();
+            });
+        }
     });
     if (!owns()) return;
     m_update_pending = bool(submitted);

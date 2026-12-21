@@ -70,7 +70,7 @@ private Q_SLOTS:
         QCOMPARE(f.ports.writes, 1);
         QCOMPARE(f.editor->saveResult().error, walletrequests::Error::Checking);
         QVERIFY(!f.editor->canSave()); // Until the store is current again.
-        f.ports.records.at(17).current = true; f.ports.epoch->advance();
+        f.ports.records.at(17).current = true; f.ports.advanceEpoch();
         f.editor->refresh(); f.ports.drain(); QVERIFY(f.editor->canSave());
         f.editor->save(); f.ports.drain();
         QCOMPARE(f.ports.writes, 2); QVERIFY(f.editor->saveResult().requestSaved);
@@ -80,7 +80,7 @@ private Q_SLOTS:
     {
         Fixture f;
         f.ports.records.at(17).values[requestedit::Label].text = "RPC label";
-        ++f.ports.records.at(17).revision; f.ports.epoch->advance();
+        ++f.ports.records.at(17).revision; f.ports.advanceEpoch();
         f.editor->refresh(); f.ports.execution.drain(); // Hold the new GUI projection.
         f.editor->privateNote()->edit("only this field"); f.ports.drain();
         QCOMPARE(f.editor->publicLabel()->text(), QStringLiteral("RPC label"));

@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/walletrequests.h>
+#include <qml/executor.h>
 #include <qml/walletpayments.h>
 
 #include <key_io.h>
@@ -16,6 +17,12 @@
 
 namespace walletrequests {
 namespace {
+constexpr uint64_t CLOSED_EPOCH{std::numeric_limits<uint64_t>::max()};
+void AdvanceEpoch(std::atomic<uint64_t>& epoch)
+{
+    auto old = epoch.load();
+    while (old != CLOSED_EPOCH && !epoch.compare_exchange_weak(old, old + 1)) {}
+}
 constexpr size_t MAX_COMMAND_BYTES{65'536}, WRITE_BATCH{32};
 size_t Bytes(const Command& command)
 {
@@ -188,7 +195,7 @@ StartCheck Store::submitImpl(Command command, Notify complete, std::shared_ptr<c
         // the GUI. It must not report idle once the command is queued, or a
         // reader that marked itself busy on submit sees busy=false first.
         if (m_latest) m_latest->busy = true;
-        m_source_epoch->advance();
+        AdvanceEpoch(*m_source_epoch);
     }
     const auto scheduled = schedule(action);
     return {std::move(operation), scheduled.rejection};
@@ -388,39 +395,45 @@ void Store::planMutation(Queued queued)
 
 execution::SubmitResult Store::inspect(int64_t id, uint64_t view, std::function<void(Inspection)> done)
 {
+    if (!m_opening->updatesOpen()) return {execution::Rejection::Closed};
     const auto self = shared_from_this();
-    return m_opening->postDomain([self, id, view] {
-        Inspection result;
-        result.closed = self->m_closed.load(); result.loaded = self->m_loaded;
-        result.error = self->m_uncertain.load() ? Error::Uncertain : self->m_preparation_error != Error::None ? self->m_preparation_error :
-            self->m_status_error != Error::None ? self->m_status_error : !self->m_loaded ? self->m_persistence_error : Error::None;
-        result.current = self->displayCurrent();
-        { std::lock_guard lock{self->m_mutex}; result.current = result.current && !self->m_active && !self->m_scheduled && self->m_queue.empty(); }
-        result.revision = self->m_revision.load(); result.payment_epoch = self->m_payment_epoch.load();
-        result.native_revision = self->m_opening->transactionRevision();
-        const auto epoch = self->m_source_epoch;
-        const auto expected = epoch->value.load();
-        result.permission = [epoch, expected, opening = self->m_opening->statusGuard(), current = result.current] {
-            return current && epoch->current(expected) && opening();
-        };
-        if (const auto record = self->m_records.find(id); record != self->m_records.end()) {
-            result.record = record->second;
-            result.used = record->second->entry.payment_received;
-        }
-        if (const auto reserved = self->m_reservations.find(view); reserved != self->m_reservations.end()) {
-            result.address = reserved->second.address;
-            if (self->currentAddressRequest(reserved->second.intent)) {
-                result.reservation = reserved->second.intent;
+    const bool accepted = m_opening->utilityQueue()->post([self, id, view, done = std::move(done)] {
+        try {
+            Inspection result;
+            result.closed = self->m_closed.load(); result.loaded = self->m_loaded;
+            result.error = self->m_uncertain.load() ? Error::Uncertain : self->m_preparation_error != Error::None ? self->m_preparation_error :
+                self->m_status_error != Error::None ? self->m_status_error : !self->m_loaded ? self->m_persistence_error : Error::None;
+            result.current = self->displayCurrent();
+            { std::lock_guard lock{self->m_mutex}; result.current = result.current && !self->m_active && !self->m_scheduled && self->m_queue.empty(); }
+            result.revision = self->m_revision.load(); result.payment_epoch = self->m_payment_epoch.load();
+            result.native_revision = self->m_opening->transactionRevision();
+            const auto epoch = self->m_source_epoch;
+            const auto expected = epoch->load();
+            result.permission = [epoch, expected, opening = self->m_opening->statusGuard(), current = result.current] {
+                return current && expected != CLOSED_EPOCH && epoch->load() == expected && opening();
+            };
+            if (const auto record = self->m_records.find(id); record != self->m_records.end()) {
+                result.record = record->second;
+                result.used = record->second->entry.payment_received;
             }
-            result.used = result.used || self->m_observed.contains(reserved->second.address.address);
+            if (const auto reserved = self->m_reservations.find(view); reserved != self->m_reservations.end()) {
+                result.address = reserved->second.address;
+                if (self->currentAddressRequest(reserved->second.intent)) {
+                    result.reservation = reserved->second.intent;
+                }
+                result.used = result.used || self->m_observed.contains(reserved->second.address.address);
+            }
+            const auto address = result.record ? result.record->display.address : result.address ? result.address->address : QString{};
+            if (const auto label = self->m_labels.find(address); label != self->m_labels.end() && label->second.size() <= 16'384)
+                result.current_label = label->second;
+            else if (result.address && result.address->address == address && result.address->label.size() <= 16'384)
+                result.current_label = result.address->label;
+            done(std::move(result));
+        } catch (...) {
+            Inspection failure; failure.error = Error::Rejected; done(std::move(failure));
         }
-        const auto address = result.record ? result.record->display.address : result.address ? result.address->address : QString{};
-        if (const auto label = self->m_labels.find(address); label != self->m_labels.end() && label->second.size() <= 16'384)
-            result.current_label = label->second;
-        else if (result.address && result.address->address == address && result.address->label.size() <= 16'384)
-            result.current_label = result.address->label;
-        return result;
-    }, done, [done](std::exception_ptr) { Inspection failure; failure.error = Error::Rejected; done(std::move(failure)); });
+    });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 void Store::loaded(std::vector<std::string> blobs, std::vector<interfaces::WalletAddress> addresses,
@@ -876,7 +889,7 @@ void Store::fail(const std::shared_ptr<Operation>& operation, Error error)
 
 void Store::noteNativePayment(const QString& address)
 {
-    m_source_epoch->advance();
+    AdvanceEpoch(*m_source_epoch);
     if (m_observed.insert(address).second) {
         ++m_payment_epoch;
         if (m_records_by_address.contains(address)) {
@@ -893,7 +906,7 @@ void Store::observed(const std::shared_ptr<const walletpayments::Snapshot>& snap
 {
     if (!snapshot) return;
     if (m_closed.load() || snapshot->opening != m_opening->identity()) return;
-    m_source_epoch->advance();
+    AdvanceEpoch(*m_source_epoch);
     // Reader snapshots are cumulative for one opening. Equal/smaller sets add
     // no new details; retain the newest native revision without re-walking rows.
     m_status_native_version = std::max(m_status_native_version, snapshot->native_revision);
@@ -1020,11 +1033,11 @@ void Store::updateWatch()
 
 execution::SubmitResult Store::interest(uint64_t view, QString address)
 {
-    if (m_closed.load()) return {execution::Rejection::Closed};
+    if (m_closed.load() || !m_opening->available()) return {execution::Rejection::Closed};
     if (address.size() > 128) return {execution::Rejection::Capacity};
     const auto self = shared_from_this();
-    return m_opening->postDomain([self, view, address = std::move(address)] {
-        if (self->m_closed.load()) return;
+    const bool accepted = m_opening->utilityQueue()->post([self, view, address = std::move(address)] {
+        if (self->m_closed.load() || !self->m_opening->available()) return;
         if (address.isEmpty()) self->m_interests_dirty |= self->m_interests.erase(view) != 0;
         else if (const auto found = self->m_interests.find(view); found == self->m_interests.end() || found->second != address) {
             self->m_interests[view] = address;
@@ -1032,6 +1045,7 @@ execution::SubmitResult Store::interest(uint64_t view, QString address)
         }
         self->updateWatch();
     });
+    return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 
 void Store::afterPreparation(std::function<void()> work)
@@ -1104,7 +1118,7 @@ void Store::stopPreparation(Error error)
 
 void Store::publishMetadata(Error error)
 {
-    m_source_epoch->advance();
+    AdvanceEpoch(*m_source_epoch);
     if (error == Error::None) error = m_preparation_error;
     if (error == Error::None) error = m_status_error;
     if (m_uncertain) error = Error::Uncertain;
@@ -1131,7 +1145,7 @@ std::optional<Update> Store::take()
 void Store::close()
 {
     m_closed.store(true);
-    m_source_epoch->closed.store(true);
+    m_source_epoch->store(CLOSED_EPOCH);
     std::optional<Update> latest;
     {
         std::lock_guard lock{m_mutex};

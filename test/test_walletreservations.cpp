@@ -124,7 +124,7 @@ struct Fixture {
         store = std::make_shared<Store>(opening, [] {}, Store::Watch{}, QDateTime::currentDateTimeUtc,
             [] { return true; }, port.clear, port);
         Command load; load.kind = Kind::Reload; settle(load);
-        QVERIFY(opening->postDomain([this] { store->observed(std::make_shared<const walletpayments::Snapshot>(walletpayments::Snapshot{opening->identity(), {}, {}, opening->transactionRevision()})); })); commands.drain();
+        QVERIFY(opening->utilityQueue()->post([this] { store->observed(std::make_shared<const walletpayments::Snapshot>(walletpayments::Snapshot{opening->identity(), {}, {}, opening->transactionRevision()})); })); commands.drain();
     }
     void drain() {
         do {
@@ -441,7 +441,7 @@ private Q_SLOTS:
         std::shared_ptr<Operation> newer;
         if(boundary==0){
             QVERIFY(!f.commands.step(Queue::Core));
-            QVERIFY(f.opening->postDomain([&]{independent_domain=true;}));
+            QVERIFY(f.opening->utilityQueue()->post([&]{independent_domain=true;}));
             QVERIFY(f.commands.step(Queue::Utility));QVERIFY(!independent_domain);QCOMPARE(f.wallet->generated,0);
             QVERIFY(f.commands.step(Queue::Utility));QVERIFY(independent_domain);QCOMPARE(f.wallet->generated,0);
         }else if(boundary==1)f.opening->close();
