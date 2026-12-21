@@ -2,7 +2,9 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <qml/asynctask.h>
 #include <qml/executor.h>
+#include <qml/guithread.h>
 #include <qml/walletbalanceread.h>
 #include <qml/walletopening.h>
 #include <test/mocks/mockwallet.h>
@@ -68,15 +70,17 @@ private Q_SLOTS:
         QTRY_VERIFY(metadata_ready->available() > 0);
         const auto update = opening->take();
         QVERIFY(update && update->metadata);
-        auto reader = std::make_shared<walletbalance::Reader>(opening->statusPost(), walletbalance::WalletRead(opening),
-            [state] { ++state->notices; }, closed);
-        QCOMPARE(reader->refresh(), execution::Rejection::None);
+        auto task = std::make_unique<execution::AsyncTask>(
+            opening->readPost(), std::function<void()>{}, guithread::QueuedPost());
+        QVERIFY(task->refresh(walletbalance::WalletRead(opening),
+            [state](walletbalance::Result) { ++state->notices; },
+            [state](std::exception_ptr) { ++state->notices; }));
         QTRY_VERIFY(state->entered.available() > 0);
         QVERIFY(state->entered.tryAcquire());
         QVERIFY(state->read_thread.load() != qApp->thread());
         QVERIFY(!state->destroyed_thread.load());
-        reader->close();
-        reader.reset();
+        task->close();
+        task.reset();
         const auto core_drained = std::make_shared<std::atomic_bool>(false);
         core->whenDrained([core_drained] { core_drained->store(true); });
         opening->stop(false, complete);

@@ -1294,21 +1294,18 @@ private Q_SLOTS:
             QCOMPARE(QQmlEngine::objectOwnership(review), QQmlEngine::CppOwnership);
         }
         model->close(); QCOMPARE(destroyed, 0); QVERIFY(drained.empty());
-        for (const int expected : {32, 64, 65}) {
-            if (mode == 1) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-            else {
-                QCOMPARE(turns.size(), size_t{1});
-                auto turn = std::move(turns.front()); turns.pop_front(); turn();
-            }
-            QCOMPARE(destroyed, expected);
-            if (expected < 65) QVERIFY(drained.empty());
+        if (mode == 1) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        else {
+            QCOMPARE(turns.size(), size_t{1});
+            auto turn = std::move(turns.front()); turns.pop_front(); turn();
         }
-        QCOMPARE(posts, 3); QVERIFY(turns.empty()); QVERIFY(shutdown_from_destructor);
+        QCOMPARE(destroyed, 65);
+        QCOMPARE(posts, 1); QVERIFY(turns.empty()); QVERIFY(shutdown_from_destructor);
         for (const auto& review : reviews) QVERIFY(!review);
         // Held duplicate primary/fallback deliveries retain only the original
         // once token. They must not rerun a retirement batch or its outcome.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
-        QCOMPARE(destroyed, 65); QCOMPARE(posts, 3);
+        QCOMPARE(destroyed, 65); QCOMPARE(posts, 1);
         QTRY_COMPARE_WITH_TIMEOUT(drained.size(), 1, 10'000);
         QVERIFY(model); model->beginShutdown(); QCOMPARE(drained.size(), 1);
     }
@@ -2817,13 +2814,17 @@ private Q_SLOTS:
         env.drain();
         busy = true;
         model.refreshBalance();
-        env.drain();
         QVERIFY(!model.balanceKnown());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        // The first GUI delivery publishes 42 and launches the coalesced Busy refresh.
+        QVERIFY(model.balanceKnown());
+        QCOMPARE(model.displayedBalanceSatoshi(), qint64{42});
+        env.drain();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(model.balanceState(), WalletModel::BalanceState::Busy);
         QVERIFY(model.balanceKnown());
         QCOMPARE(model.displayedBalanceSatoshi(), qint64{42});
-        QCOMPARE(balance_spy.count(), 1);
+        QCOMPARE(balance_spy.count(), 2);
         QCOMPARE(balance.count(), 1);
     }
     void balanceObservationMayRetireItsFacade_data()
@@ -4793,35 +4794,29 @@ private Q_SLOTS:
         clock->advance(std::chrono::milliseconds{249});
         QVERIFY(captured.empty());
         QCOMPARE(transport.coreSubmissions(), core_before);
+        transport.reject_core = reject_core;
         clock->advance(std::chrono::milliseconds{1});
         QVERIFY(captured.empty());
-        QCOMPARE(transport.coreSubmissions(), core_before);
-        QVERIFY(!transport.hasWork(execution::Queue::Core));
-        QVERIFY(transport.hasWork(execution::Queue::Utility));
-        transport.reject_core = reject_core;
-        QVERIFY(transport.step(execution::Queue::Utility));
         QCOMPARE(transport.coreSubmissions(), core_before + 1);
-        QVERIFY(captured.empty());
+        QVERIFY(!transport.hasWork(execution::Queue::Utility));
         if (!reject_core) {
-            // Publish Reading while the Core read is still queued.
-            QCOMPARE(clock->loadCount(), size_t{1}); clock->publishAll();
+            QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Reading);
             QVERIFY(model->feeEstimatePending()); QCOMPARE(model->estimatedFeeSatoshi(), qint64{-1});
             QVERIFY(transport.step(execution::Queue::Core));
             QCOMPARE(captured, std::vector<CAmount>{50'000});
-            QVERIFY(clock->publicationsIdle());
+            QVERIFY(transport.quiescent());
+            QCOMPARE(clock->loadCount(), size_t{1});
+            QVERIFY(model->feeEstimatePending());
+            QCOMPARE(model->estimatedFeeForTarget(6), QString{});
+            clock->publishAll();
+            QVERIFY(!model->feeEstimatePending());
+            QCOMPARE(model->estimatedFeeSatoshi(), qint64{500});
         } else {
             QVERIFY(!transport.hasWork(execution::Queue::Core));
             QVERIFY(captured.empty());
+            QVERIFY(!model->feeEstimatePending());
+            QCOMPARE(model->estimatedFeeForTarget(6), QString{});
         }
-        while (transport.step(execution::Queue::Utility)) {}
-        QVERIFY(transport.quiescent());
-        QCOMPARE(clock->loadCount(), size_t{1});
-        QVERIFY(model->feeEstimatePending());
-        QCOMPARE(model->estimatedFeeForTarget(6), QString{});
-        clock->publishAll();
-        QVERIFY(!model->feeEstimatePending());
-        if (reject_core) QCOMPARE(model->estimatedFeeForTarget(6), QString{});
-        else QCOMPARE(model->estimatedFeeSatoshi(), qint64{500});
         QCOMPARE(wallet->calls.createTransaction.load(), 0);
         QCOMPARE(wallet->calls.getAvailableBalance.load(), available_before);
         QVERIFY(dispose());
@@ -4836,7 +4831,7 @@ private Q_SLOTS:
             model->scheduleFeeEstimates(); fixture.settle();
             QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Scheduled);
             QVERIFY(model->feeEstimatePending());
-            fixture.transport.reject_utility = true;
+            fixture.transport.reject_core = true;
             fixture.clock->advance(std::chrono::milliseconds{250});
             fixture.settle();
             QVERIFY(!model->feeEstimatePending());
@@ -4860,12 +4855,9 @@ private Q_SLOTS:
         QVERIFY(model->feeEstimatePending());
         fixture.clock->advance(std::chrono::milliseconds{249}); QCOMPARE(reads, 0);
         fixture.clock->advance(std::chrono::milliseconds{1}); QCOMPARE(reads, 0);
-        QVERIFY(fixture.transport.step(execution::Queue::Utility));
-        fixture.clock->publishAll();
+        QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Reading);
         QVERIFY(fixture.transport.step(execution::Queue::Core)); QCOMPARE(reads, 1);
         QCOMPARE(model->estimatedFeeForTarget(6), QString{});
-        QVERIFY(fixture.clock->publicationsIdle());
-        fixture.transport.drain();
         QCOMPARE(fixture.clock->loadCount(), size_t{1});
         QVERIFY(model->feeEstimatePending()); QCOMPARE(model->estimatedFeeForTarget(6), QString{});
         auto outcome = fixture.clock->takePublicationBack(); QVERIFY(outcome); outcome();
@@ -4893,22 +4885,18 @@ private Q_SLOTS:
         QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Scheduled);
         QVERIFY(model->feeEstimatePending());
         fixture.clock->advance(std::chrono::milliseconds{250});
-        // Explicitly admit immutable A on Domain before replacing the mailbox.
-        QVERIFY(fixture.transport.step(execution::Queue::Utility)); fixture.clock->publishAll();
+        QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Reading);
         QVERIFY(captured.empty());
-        model->sendRecipientList()->currentRecipient()->amount()->setSatoshi(60000);
-        model->scheduleFeeEstimates(); // B changes before A's Native effect.
+        // Execute A on Core, then edit to B before A's GUI delivery runs.
         QVERIFY(fixture.transport.step(execution::Queue::Core));
-        fixture.clock->publishAll(); // Acknowledge Reading before retaining the original outcome.
         QCOMPARE(captured, std::vector<CAmount>{50000});
-        // B already owns the desired intent. An old success may publish
-        // retained stale progress; an old error must never become B's error.
+        model->sendRecipientList()->currentRecipient()->amount()->setSatoshi(60000);
+        model->scheduleFeeEstimates();
         bool stale_failure{false};
         QObject watch;
         connect(model->fees(), &FeeSelectionModel::estimateChanged, &watch, [&] {
             stale_failure |= model->fees()->estimateState() == FeeSelectionModel::Failed;
         });
-        while (fixture.transport.step(execution::Queue::Utility)) {}
 
         QVERIFY(QTest::qWaitFor([&] {
             fixture.settle();
@@ -4919,7 +4907,6 @@ private Q_SLOTS:
         QCOMPARE(model->estimatedFeeForTarget(6), QString{});
         fixture.clock->advance(std::chrono::milliseconds{250});
         while (captured.size() < 2) QVERIFY(fixture.transport.step(execution::Queue::Core) || fixture.transport.step(execution::Queue::Utility));
-        fixture.clock->publishAll();
         QCOMPARE(captured, std::vector<CAmount>({50000, 60000}));
         fixture.transport.drain();
         QCOMPARE(fixture.clock->loadCount(), size_t{1});
@@ -4946,14 +4933,14 @@ private Q_SLOTS:
         auto& model = fixture.wallet.model;
         fixture.setRecipient();
         model->scheduleFeeEstimates(); fixture.settle();
-        fixture.transport.reject_utility = true;
+        fixture.transport.reject_core = true;
         fixture.clock->advance(std::chrono::milliseconds{250});
         fixture.settle();
         QCOMPARE(reads, 0); QVERIFY(!model->feeEstimatePending());
         model->scheduleFeeEstimates(); fixture.settle(); fixture.clock->advance(std::chrono::milliseconds{250});
-        QVERIFY(fixture.transport.step(execution::Queue::Utility));
+        QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Reading);
         QVERIFY(fixture.transport.step(execution::Queue::Core));
-        QCOMPARE(reads, 1); fixture.clock->publishAll();
+        QCOMPARE(reads, 1);
         {
             // This inspection alias owns Native cleanup until it is released.
             const auto original_draft = model->sendRecipientList()->draftSnapshot(); QVERIFY(original_draft);
@@ -4964,17 +4951,16 @@ private Q_SLOTS:
             QCOMPARE(captured_dependencies->requirements, model->fees()->statusVersion());
         }
         QCOMPARE(model->fees()->estimateState(), FeeSelectionModel::Reading);
-        fixture.transport.drain();
         QCOMPARE(fixture.clock->loadCount(), size_t{1});
         fixture.clock->publishAll();
         QCOMPARE(model->estimatedFeeSatoshi(), error ? -1 : 500); QVERIFY(!model->feeEstimatePending());
         model->scheduleFeeEstimates(); fixture.settle(); fixture.clock->advance(std::chrono::milliseconds{250});
-        QVERIFY(fixture.transport.step(execution::Queue::Utility));
         QVERIFY(fixture.transport.hasWork(execution::Queue::Core));
         model->beginShutdown();
         delete model.release();
         fixture.settle();
-        QCOMPARE(reads, 2);
+        // Unstarted replaceable fee read is skipped once the model closes.
+        QCOMPARE(reads, 1);
         QVERIFY(fixture.clock->publicationsIdle());
     }
 
@@ -5011,7 +4997,6 @@ private Q_SLOTS:
         QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return model->maximumRecipient() == recipient && model->sendRecipientList()->allValid() && model->availableSendBalanceKnown() && !model->coinSelectionPending() && model->feeEstimatePending(); }, 3000));
         fixture.clock->advance(std::chrono::milliseconds{250});
         while (tokens.empty()) QVERIFY(fixture.transport.step(execution::Queue::Core) || fixture.transport.step(execution::Queue::Utility));
-        fixture.clock->publishAll();
         fixture.transport.drain();
         QCOMPARE(fixture.clock->loadCount(), size_t{1});
         auto original = fixture.clock->takePublicationBack(); QVERIFY(original);
@@ -5019,13 +5004,12 @@ private Q_SLOTS:
         QCOMPARE(tokens, std::vector<quint64>{recipient->identity()});
         if (imported) recipient->applyParsedPaymentRequest({{"success", true}, {"address", VALID_MAINNET_ADDRESS}, {"hasAmount", true}, {"amountSats", exact}});
         else recipient->amount()->editInput(recipient->amount()->inputText());
-        QVERIFY(!model->sendRecipientList()->draftSnapshot());
+        QVERIFY(!model->maximumRecipient());
         original(); // GUI receives the old successful estimate after the new input.
         QCOMPARE(recipient->amount()->satoshi(), exact);
         QVERIFY(QTest::qWaitFor([&] { fixture.settle(); return !model->maximumRecipient() && model->sendRecipientList()->allValid() && model->availableSendBalanceKnown() && !model->coinSelectionPending() && model->feeEstimatePending(); }, 3000));
         fixture.clock->advance(std::chrono::milliseconds{250});
         while (tokens.size() < 2) QVERIFY(fixture.transport.step(execution::Queue::Core) || fixture.transport.step(execution::Queue::Utility));
-        fixture.clock->publishAll();
         QCOMPARE(tokens.size(), size_t{2}); QCOMPARE(tokens.back(), quint64{0});
         fixture.transport.drain();
         QCOMPARE(fixture.clock->loadCount(), size_t{1});
@@ -5046,7 +5030,7 @@ private Q_SLOTS:
         fixture.setRecipient();
         const auto original = model->sendRecipientList()->draftSnapshot(); QVERIFY(original);
         auto* recipient = model->sendRecipientList()->currentRecipient(); recipient->amount()->editInput("1.");
-        QVERIFY(!model->sendRecipientList()->draftSnapshot()); QVERIFY(model->requestPrepareTransaction() != 0);
+        QVERIFY(!model->sendRecipientList()->allValid()); QVERIFY(model->requestPrepareTransaction() != 0);
         QCOMPARE(effects, 0); QVERIFY(!model->currentTransaction());
         recipient->amount()->setSatoshi(2000);
         QCOMPARE(model->requestPrepareTransaction(), quint64{0}); // The first domain decision has not been delivered yet.
@@ -5314,7 +5298,7 @@ private Q_SLOTS:
         }, 3000));
         fixture.clock->advance(std::chrono::milliseconds{250});
         while (!reads) QVERIFY(fixture.transport.step(execution::Queue::Core) || fixture.transport.step(execution::Queue::Utility));
-        QCOMPARE(reads, 1); fixture.clock->publishAll();
+        QCOMPARE(reads, 1);
         fixture.transport.drain(); QCOMPARE(fixture.clock->loadCount(), size_t{1});
         QCOMPARE(model->sendRecipientList()->currentRecipient()->cAmount(), CAmount{50000});
         fixture.clock->publishAll();
@@ -5352,9 +5336,10 @@ private Q_SLOTS:
         connect(model.get(), &WalletModel::estimatedFeeChanged, model.get(), [&] { ++notifications; });
         connect(model.get(), &WalletModel::feeEstimatePendingChanged, model.get(), [&] { ++notifications; });
         fixture.setRecipient();
-        model->scheduleFeeEstimates(); fixture.transport.drain(); fixture.clock->advance(std::chrono::milliseconds{250});
+        model->scheduleFeeEstimates(); fixture.transport.drain(); fixture.clock->publishAll();
+        fixture.clock->advance(std::chrono::milliseconds{250});
         while (!reads) QVERIFY(fixture.transport.step(execution::Queue::Core) || fixture.transport.step(execution::Queue::Utility));
-        QCOMPARE(reads, 1); fixture.clock->publishAll();
+        QCOMPARE(reads, 1);
         {
             // This inspection alias owns Native cleanup until it is released.
             const auto original_draft = model->sendRecipientList()->draftSnapshot(); QVERIFY(original_draft);
@@ -7023,6 +7008,7 @@ void WalletQmlModelTests::scheduleFeeEstimates_usesSelectedCoinsInCoinControl()
         return util::Result<CTransactionRef>{MakeTransactionRef(CMutableTransaction{})};
     };
 
+    QTRY_VERIFY(!model->coinsListModel()->loading());
     QVERIFY(model->coinsListModel()->setManualInputSelection(true));
     model->selectCoin(selected_outpoint);
 
@@ -7074,6 +7060,7 @@ void WalletQmlModelTests::prepareTransaction_disallowsOtherInputsWhenCoinsSelect
     QVERIFY(recipient);
     recipient->address()->setAddress(VALID_MAINNET_ADDRESS, 0);
     recipient->amount()->setSatoshi(50'000);
+    QTRY_VERIFY(!model->coinsListModel()->loading());
     QVERIFY(model->coinsListModel()->setManualInputSelection(true));
     model->selectCoin(selected_outpoint);
     QVERIFY(QTest::qWaitFor([&] {
@@ -8667,6 +8654,7 @@ void WalletQmlModelTests::sendTransactionClearsSelectedCoins()
     SetPasswordRecipient(*model, 1'000);
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
 
+    QTRY_VERIFY(!model->coinsListModel()->loading());
     QVERIFY(model->coinsListModel()->setManualInputSelection(true));
     model->selectCoin(selected_outpoint);
     QTRY_COMPARE(model->selectedCoins()->size(), size_t{1});
@@ -8682,6 +8670,7 @@ void WalletQmlModelTests::clearingRecipientsClearsSelectedCoins()
     auto [wallet, model] = MakePasswordWalletModel();
     const COutPoint selected_outpoint{Txid::FromUint256(uint256::ONE), 1};
 
+    QTRY_VERIFY(!model->coinsListModel()->loading());
     QVERIFY(model->coinsListModel()->setManualInputSelection(true));
     model->selectCoin(selected_outpoint);
     QTRY_COMPARE(model->selectedCoins()->size(), size_t{1});
@@ -10453,7 +10442,7 @@ void WalletQmlModelTests::coreApiFeePreviews()
     const auto settle = [&] { return QTest::qWaitFor([&] {
         fixture.transport.drain(); fixture.clock->publishAll();
         if (model->coinSelectionPending() || !model->isSelectedCoin(selected) ||
-            model->sendRecipientList()->currentRecipient()-!model->sendRecipientList()->allValid()) return false;
+            !model->sendRecipientList()->allValid()) return false;
         fixture.clock->advance(std::chrono::milliseconds{250});
         fixture.transport.drain(); fixture.clock->publishAll();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);

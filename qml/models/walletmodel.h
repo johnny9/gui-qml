@@ -21,9 +21,9 @@
 #include <qml/transactionattempt.h>
 #include <qml/walletpayments.h>
 #include <qml/psbtwork.h>
+#include <qml/asynctask.h>
 #include <qml/models/feereadservices.h>
 #include <qml/models/feeestimatevalues.h>
-#include <qml/models/feeestimatereader.h>
 #include <qml/models/feeselectionmodel.h>
 #include <qml/models/feereadstate.h>
 #include <qml/models/flowdetailsmodel.h>
@@ -36,7 +36,7 @@
 #include <qml/models/signverifymessagemodel.h>
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/transactionreviewmodel.h>
-#include <qml/models/walletbalancereader.h>
+#include <qml/walletbalanceread.h>
 #include <qml/models/walletreceivemodel.h>
 
 #include <consensus/amount.h>
@@ -465,15 +465,14 @@ private:
     void initializeBackend();
     void initializeBalanceReader();
     void finishShutdown();
-    void publishBalance();
+    void applyBalance(walletbalance::Result result);
     void initializeFeeEstimator();
     void initializePreparationOwner();
     void publishPreparationState(transactionattempt::Snapshot snapshot);
     void setMaximumRecipient(SendRecipient* recipient);
     void projectMaximumRecipient();
     void requestFeeEstimatesNow();
-    void invalidateFeeRead(bool close = false, bool scheduled = false);
-    void publishFeeEstimates();
+    void applyFeeEstimate(quint64 request, feeestimate::Dependencies dependencies, FeeReadResult result);
     std::optional<CAmount> selectedFeeEstimate() const;
     std::optional<SendFeePreview> selectedFeePreview() const;
     void clearFeeEstimates();
@@ -485,8 +484,8 @@ private:
     void applyPreparationResolution(transactionattempt::Result resolution, walletprepare::Result effect,
                                     transactionattempt::AttemptId attempt_id, transactionattempt::CurrentState current_info,
                                     std::shared_ptr<walletopening::Session> opening,
-                                    std::shared_ptr<execution::AsyncCommand<walletprepare::Result>> command);
-    void publishPreparation();
+                                    const execution::AsyncTask* task);
+    void publishPreparation(const execution::AsyncTask* task, walletprepare::Result value);
     void invalidatePreparation();
     bool setCurrentTransaction(TransactionReviewModel* transaction, bool from_preparation = false);
     transactionattempt::CurrentState preparationInfo() const;
@@ -554,7 +553,7 @@ private:
     void publishPsbtAction();
     std::shared_ptr<PsbtAction> m_psbt_action;
     std::shared_ptr<PsbtStatus> m_psbt_status;
-    std::shared_ptr<void> m_psbt_action_hold, m_psbt_document_hold, m_preparation_hold;
+    std::shared_ptr<void> m_psbt_action_hold, m_psbt_document_hold;
     PsbtActionState m_psbt_action_state{PsbtActionState::PsbtIdle};
     PsbtActionKind m_psbt_action_kind{PsbtActionKind::Import};
     PsbtImportResult m_psbt_import_result{PsbtImportResult::PsbtUnsupported};
@@ -604,7 +603,7 @@ private:
     struct NativeDrain;
     std::shared_ptr<NativeDrain> m_native_drain;
     std::shared_ptr<QObject> m_notification_bridge;
-    std::shared_ptr<walletbalance::Reader> m_balance_reader;
+    std::unique_ptr<execution::AsyncTask> m_balance_task;
     QTimer m_balance_timer;
     qint64 m_balance{0};
     bool m_balance_known{false};
@@ -636,18 +635,9 @@ private:
     QPointer<SendRecipient> m_maximum_recipient;
     QMetaObject::Connection m_maximum_recipient_destroyed_connection;
     bool m_updating_maximum{false};
-    struct AutomaticMaximum {
-        QPointer<SendRecipient> recipient;
-        quint64 item_id{0}, revision{0}, fee_request{0};
-        CAmount amount{0};
-        int count{0};
-        quint8 capabilities{0};
-    };
-    std::optional<AutomaticMaximum> m_automatic_maximum;
+    bool m_reentrant_edit_during_maximum{false};
     void publishAutomaticMaximum(CAmount amount);
-    void scheduleFeesForRecipientValidation();
-    quint8 automaticMaximumCapabilities() const;
-    void invalidateAutomaticMaximum();
+    void noteReentrantMaximumEdit();
     void initializePsbtFeeReader();
     bool requestPsbtFeeProof();
     void publishPsbtFeeProof();
@@ -670,7 +660,7 @@ private:
     std::shared_ptr<walletsigning::ApprovalService> m_signer_approval_operation;
     std::shared_ptr<const walletsigning::ApprovalSnapshot> m_approval_snapshot;
     quint64 m_approval_attempt_review{0}, m_approval_attempt_view{0};
-    std::shared_ptr<execution::AsyncCommand<walletprepare::Result>> m_preparation;
+    std::unique_ptr<execution::AsyncTask> m_preparation_task;
     std::shared_ptr<transactionattempt::Store> m_transaction_attempt;
     transactionattempt::Snapshot m_preparation_state;
     quint64 m_preparation_seq{0};
@@ -685,40 +675,15 @@ private:
         std::optional<CAmount> gross_remainder;
         quint64 revision{0};
     };
-    struct SendLimitsInput {
-        std::mutex mutex;
-        wallet::CCoinControl control;
-        std::shared_ptr<const CoinsListModel::Selection> selected;
-        coinselection::InputMode input_mode{coinselection::InputMode::Automatic};
-        std::shared_ptr<const senddraft::Snapshot> draft;
-        quint64 maximum_id{0};
-        quint64 revision{0};
-    };
-    std::shared_ptr<SendLimitsInput> m_send_limits_input{std::make_shared<SendLimitsInput>()};
-    std::shared_ptr<execution::SnapshotQuery<SendLimits>> m_send_limits_query;
+    quint64 m_send_limits_revision{0};
+    std::unique_ptr<execution::AsyncTask> m_send_limits_task;
     CAmount m_available_send_balance{0}, m_selected_send_balance{0};
     std::optional<CAmount> m_dust_relay_fee;
     std::optional<CAmount> m_minimum_relay_fee;
     bool m_send_limits_known{false};
     void requestSendLimits();
-    void publishSendLimits();
-    struct ReviewFlowInput {
-        std::mutex mutex;
-        CTransactionRef transaction;
-        std::shared_ptr<const PartiallySignedTransaction> document;
-        std::shared_ptr<const psbtfee::Analysis> proof;
-        QSet<QString> recipients;
-        QMap<QString, QString> notes;
-        int unit{0};
-        quint64 revision{0};
-    };
-    struct ReviewFlowResult {
-        QVariantMap flow;
-        QString error;
-        quint64 revision{0};
-    };
-    std::shared_ptr<ReviewFlowInput> m_flow_input{std::make_shared<ReviewFlowInput>()};
-    std::shared_ptr<execution::SnapshotQuery<ReviewFlowResult>> m_flow_query;
+    void applySendLimits(SendLimits limits);
+    std::unique_ptr<execution::AsyncTask> m_flow_task;
     QPointer<TransactionReviewModel> m_flow_review;
     CTransactionRef m_flow_transaction;
     std::shared_ptr<const PartiallySignedTransaction> m_flow_document;
@@ -728,12 +693,12 @@ private:
     QVariantMap m_current_flow;
     FlowDetailsModel* m_flow_details{nullptr};
     void requestCurrentFlow();
-    void publishCurrentFlow();
+    void applyCurrentFlow(QVariantMap flow);
     void useCurrentFlow(QVariantMap flow);
     void publishFlowDetails();
     FeeReadServices m_fee_read_services;
     FeeSelectionModel* m_fees{nullptr};
-    std::shared_ptr<feeestimate::Reader> m_fee_reader;
+    std::unique_ptr<execution::AsyncTask> m_fee_estimate_task;
     std::optional<SendFeePreview> m_last_fee_state;
     quint64 m_fee_estimate_request_id{0};
     bool m_fee_estimate_pending{false};

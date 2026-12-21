@@ -442,7 +442,7 @@ struct WalletModel::ReviewCleanup : std::enable_shared_from_this<ReviewCleanup> 
     void pump() {
         // A destroyed handler can run a nested Qt loop. Keep this batch
         // active until each destructor returns before acknowledging cleanup.
-        for (int size_limit = 0; size_limit < 32 && !reviews.empty(); ++size_limit) {
+        while (!reviews.empty()) {
             const auto review = reviews.begin()->second; reviews.erase(reviews.begin());
             if (review) { review->close(); delete review; }
         }
@@ -764,12 +764,6 @@ void WalletModel::close()
     if (m_flow_details) m_flow_details->close();
     ++m_flow_revision;
     m_current_flow.clear(); m_flow_document.reset(); m_flow_proof.reset(); m_flow_transaction.reset();
-    { std::lock_guard lock{m_send_limits_input->mutex}; m_send_limits_input->selected.reset(); m_send_limits_input->draft.reset(); }
-    {
-        std::lock_guard lock{m_flow_input->mutex};
-        m_flow_input->transaction.reset(); m_flow_input->document.reset(); m_flow_input->proof.reset();
-        m_flow_input->recipients.clear(); m_flow_input->notes.clear(); ++m_flow_input->revision;
-    }
     if (m_current_transaction) { m_current_transaction->setPsbt({}); m_current_transaction->setFeeProof({}); }
     if (m_signer_approval_operation) m_signer_approval_operation->close();
     m_signer_approval_operation.reset();
@@ -782,9 +776,10 @@ void WalletModel::close()
     if (m_review_cleanup) m_review_cleanup->close();
     m_send_operation.reset();
     m_psbt_action.reset(); m_psbt_action_hold.reset(); m_psbt_document_hold.reset();
-    m_preparation.reset(); m_preparation_hold.reset();
+    if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     if (m_fees) m_fees->close();
-    if (m_fee_reader) m_fee_reader->close();
+    if (m_fee_estimate_task) m_fee_estimate_task->close();
+    if (m_balance_task) m_balance_task->close();
     m_balance_timer.stop();
     if (m_received_payments) m_received_payments->close();
     if (m_fee_read_services.timer) m_fee_read_services.timer->stop();
@@ -792,8 +787,8 @@ void WalletModel::close()
     if (m_address_list_model) m_address_list_model->close();
     if (m_coins_list_model) m_coins_list_model->close();
     if (m_send_recipients) m_send_recipients->close();
-    if (m_send_limits_query) m_send_limits_query->close();
-    if (m_flow_query) { m_flow_query->close(); m_flow_query.reset(); }
+    if (m_send_limits_task) m_send_limits_task->close();
+    if (m_flow_task) m_flow_task->close();
     if (m_transaction_activity_model) m_transaction_activity_model->close();
     if (m_sign_verify_message_model) m_sign_verify_message_model->close();
     if (m_fee_bumps) m_fee_bumps->close();
@@ -813,7 +808,7 @@ void WalletModel::beginShutdown(bool remove_wallet)
     if (m_received_payments) m_received_payments->close();
     if (m_fee_read_services.timer) m_fee_read_services.timer->stop();
     if (m_backups) m_backups->close();
-    if (m_balance_reader) m_balance_reader->close();
+    if (m_balance_task) m_balance_task->close();
     m_balance_known = false;
     m_balance_state = BalanceState::Closed;
     // Complete the resource transfer before any UI signal can
@@ -821,7 +816,7 @@ void WalletModel::beginShutdown(bool remove_wallet)
     ++m_fee_estimate_request_id;
     if (m_fees) m_fees->close();
     m_fee_estimate_pending = false;
-    invalidateFeeRead(true);
+    if (m_fee_estimate_task) m_fee_estimate_task->close();
     if (m_request_store) {
         m_request_store->close();
         (void)m_receive_requests->releaseSnapshot();
@@ -937,18 +932,17 @@ void WalletModel::initializeFeeEstimator()
             return read ? std::move(*read) : FeeReadResult{};
         };
     }
-    const QPointer<WalletModel> fee_observer{this};
-    auto notify = [post = guithread::ReliablePost(m_fee_read_services.post), fee_observer] {
-        post([fee_observer] { if (fee_observer) fee_observer->publishFeeEstimates(); });
-    };
+    auto fee_post = guithread::ReliablePost(m_fee_read_services.post);
     if (m_opening) {
-        m_fee_reader = std::make_shared<feeestimate::Reader>(
-            m_opening->statusPost(execution::Queue::Core),
-            m_opening->statusPost(execution::Queue::Utility),
-            m_fee_read_services.read, std::move(notify));
-    } else {
-        m_fee_reader = std::make_shared<feeestimate::Reader>(
-            m_services.core, m_services.outcomes, m_fee_read_services.read, std::move(notify));
+        m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
+            m_opening->readPost(), std::function<void()>{}, fee_post);
+        m_send_limits_task = std::make_unique<execution::AsyncTask>(
+            m_opening->readPost(), std::function<void()>{}, m_fee_read_services.post);
+        m_flow_task = std::make_unique<execution::AsyncTask>(
+            m_opening->readPost(), std::function<void()>{}, m_fee_read_services.post);
+    } else if (m_services.core) {
+        m_fee_estimate_task = std::make_unique<execution::AsyncTask>(
+            m_services.core, std::function<void()>{}, std::move(fee_post));
     }
     connect(m_fees, &FeeSelectionModel::refreshRequested, this, [this] {
         ++m_fee_backend_revision;
@@ -986,23 +980,19 @@ void WalletModel::initializeFeeEstimator()
     if (m_send_recipients) {
         m_send_recipients->setOpening(m_opening, m_fee_read_services.post);
         connect(m_send_recipients, &SendRecipientsListModel::maximumRecipientChanged, this, &WalletModel::projectMaximumRecipient);
-        connect(m_send_recipients, &SendRecipientsListModel::draftEdited, this, &WalletModel::invalidatePreparation);
-        connect(m_send_recipients, &SendRecipientsListModel::draftEdited, this, &WalletModel::clearFeeEstimates);
-        connect(m_send_recipients, &SendRecipientsListModel::recipientDraftChanged, this, [this](quint64 item_id, quint64 revision) {
-            if (m_automatic_maximum && (item_id != m_automatic_maximum->item_id || revision != m_automatic_maximum->revision))
-                invalidateAutomaticMaximum();
+        connect(m_send_recipients, &SendRecipientsListModel::draftEdited, this, [this] {
+            if (m_updating_maximum) { noteReentrantMaximumEdit(); return; }
+            invalidatePreparation();
+            clearFeeEstimates();
         });
-        connect(m_send_recipients, &SendRecipientsListModel::validationChanged, this, &WalletModel::scheduleFeesForRecipientValidation);
-        const auto changed_intent = [this] { invalidateAutomaticMaximum(); };
-        connect(this, &WalletModel::openingMetadataChanged, this, [this] {
-            if (m_automatic_maximum && m_automatic_maximum->capabilities != automaticMaximumCapabilities())
-                invalidateAutomaticMaximum();
-        });
-        connect(this, &WalletModel::coinSelectionChanged, this, changed_intent);
-        connect(this, &WalletModel::feeTargetBlocksChanged, this, changed_intent);
-        connect(this, &WalletModel::customFeeEnabledChanged, this, changed_intent);
-        connect(this, &WalletModel::customFeeRateChanged, this, changed_intent);
-        connect(this, &WalletModel::maximumRecipientChanged, this, changed_intent);
+        connect(m_send_recipients, &SendRecipientsListModel::validationChanged, this, &WalletModel::scheduleFeeEstimates);
+        const auto note_reentrant = [this] { noteReentrantMaximumEdit(); };
+        connect(this, &WalletModel::openingMetadataChanged, this, note_reentrant);
+        connect(this, &WalletModel::coinSelectionChanged, this, note_reentrant);
+        connect(this, &WalletModel::feeTargetBlocksChanged, this, note_reentrant);
+        connect(this, &WalletModel::customFeeEnabledChanged, this, note_reentrant);
+        connect(this, &WalletModel::customFeeRateChanged, this, note_reentrant);
+        connect(this, &WalletModel::maximumRecipientChanged, this, note_reentrant);
     }
     if (m_coins_list_model) {
         m_coins_list_model->setOpening(m_opening, m_fee_read_services.post);
@@ -1104,12 +1094,6 @@ void WalletModel::applyPsbtFeeProof(const std::shared_ptr<const psbtfee::FeeRequ
     if (previous) previous->deleteLater();
 }
 
-void WalletModel::invalidateFeeRead(bool close, bool scheduled)
-{
-    if (!m_fee_reader) return;
-    if (close) m_fee_reader->close(); else m_fee_reader->invalidate(m_fee_estimate_request_id, scheduled);
-}
-
 QString WalletModel::balance() const
 {
     if (!m_opening || m_stopping) {
@@ -1125,16 +1109,13 @@ qint64 WalletModel::balanceSatoshi() const
 
 void WalletModel::initializeBalanceReader()
 {
+    if (!m_opening) return;
     m_balance_state = BalanceState::Unknown;
-    const QPointer<WalletModel> observer{this};
-    auto read = walletbalance::WalletRead(m_opening);
-    auto notify = [bridge = m_notification_bridge, observer] {
-        QMetaObject::invokeMethod(bridge.get(), [observer] {
-            if (observer && observer->updatesAllowed()) observer->publishBalance();
-        }, Qt::QueuedConnection);
+    auto post = [bridge = m_notification_bridge](std::function<void()> fn) {
+        QMetaObject::invokeMethod(bridge.get(), std::move(fn), Qt::QueuedConnection);
     };
-    m_balance_reader = std::make_shared<walletbalance::Reader>(m_opening->statusPost(),
-        std::move(read), std::move(notify), m_unload_requested);
+    m_balance_task = std::make_unique<execution::AsyncTask>(
+        m_opening->readPost(), std::function<void()>{}, std::move(post));
     m_balance_timer.setInterval(1000);
     connect(&m_balance_timer, &QTimer::timeout, this, &WalletModel::refreshBalance);
     m_balance_timer.start();
@@ -1146,12 +1127,17 @@ void WalletModel::refreshBalance()
     if (m_stopping || m_closed) return;
     if (m_opening) m_opening->retryNotifications();
     if (m_payments) m_payments->retry();
-    if (m_balance_reader) m_balance_reader->refresh();
-    // Recover a retained local outcome if its UI wakeup was lost.
-    // This reads no Core state and cannot repeat the accepted device effect.
     const QPointer<WalletModel> observer{this};
-    if (m_preparation && preparationBusy()) publishPreparation();
-    if (!observer) return;
+    if (m_balance_task && m_opening) {
+        const bool accepted = m_balance_task->refresh(
+            walletbalance::WalletRead(m_opening),
+            [this](walletbalance::Result result) { applyBalance(std::move(result)); },
+            [this](std::exception_ptr) { applyBalance({walletbalance::Status::Failed, {}}); });
+        if (!accepted && updatesAllowed()) {
+            applyBalance({walletbalance::Status::Rejected, {}});
+            if (!observer || m_stopping) return;
+        }
+    }
     if (!observer || m_stopping) return;
     m_sign_verify_message_model->retryUpdates();
     if (!observer || m_stopping) return;
@@ -1164,14 +1150,12 @@ void WalletModel::refreshBalance()
     m_send_recipients->retryUpdates();
 }
 
-void WalletModel::publishBalance()
+void WalletModel::applyBalance(walletbalance::Result result)
 {
-    if (!updatesAllowed()) return;
+    if (!updatesAllowed() || m_unload_requested->load()) return;
     if (m_closed) return;
-    const auto result = m_balance_reader->take();
-    if (!result) return;
     BalanceState state{BalanceState::Unknown};
-    switch (result->status) {
+    switch (result.status) {
     case walletbalance::Status::Ready: state = BalanceState::Ready; break;
     case walletbalance::Status::Busy: state = BalanceState::Busy; break;
     case walletbalance::Status::Unavailable: state = BalanceState::Unavailable; break;
@@ -1179,15 +1163,15 @@ void WalletModel::publishBalance()
     case walletbalance::Status::Rejected: state = BalanceState::Rejected; break;
     case walletbalance::Status::Closed: state = BalanceState::Closed; break;
     }
-    const bool block_changed = result->snapshot && m_fee_observed_block != result->snapshot->observed_block;
-    const bool changed = result->snapshot && (!m_balance_known || m_balance != result->snapshot->trusted);
+    const bool block_changed = result.snapshot && m_fee_observed_block != result.snapshot->observed_block;
+    const bool changed = result.snapshot && (!m_balance_known || m_balance != result.snapshot->trusted);
     const bool refresh_fees = block_changed || (changed && m_fees && m_fees->error() != FeeSelectionModel::NoError);
-    if (block_changed) m_fee_observed_block = result->snapshot->observed_block;
+    if (block_changed) m_fee_observed_block = result.snapshot->observed_block;
     if (refresh_fees) ++m_fee_backend_revision;
-    const bool status_changed = state != m_balance_state || (result->snapshot && !m_balance_known);
+    const bool status_changed = state != m_balance_state || (result.snapshot && !m_balance_known);
     m_balance_state = state;
-    if (result->snapshot) {
-        m_balance = result->snapshot->trusted;
+    if (result.snapshot) {
+        m_balance = result.snapshot->trusted;
         m_balance_known = true;
     }
     const QPointer<WalletModel> observer{this};
@@ -1831,90 +1815,60 @@ TextEditorModel* WalletModel::editAddressLabel(const QString& address, QObject* 
 
 void WalletModel::requestSendLimits()
 {
-    if (!available() || m_stopping || !m_opening || coinSelectionPending()) return;
-    {
-        std::lock_guard lock{m_send_limits_input->mutex};
-        m_send_limits_input->control = m_coin_control;
-        m_send_limits_input->control.m_confirm_target = feeTargetBlocks();
-        m_send_limits_input->selected = selectedCoins();
-        m_send_limits_input->input_mode = m_coins_list_model && m_coins_list_model->manualInputSelection()
-            ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
-        m_send_limits_input->draft = m_send_recipients->draftSnapshot();
-        m_send_limits_input->maximum_id = m_send_recipients->recipientId(m_maximum_recipient);
-        ++m_send_limits_input->revision;
-    }
-    if (!m_send_limits_query) {
-        const QPointer<WalletModel> observer{this};
-        m_send_limits_query = std::make_shared<execution::SnapshotQuery<SendLimits>>(
-            [opening = m_opening, input = m_send_limits_input, node = m_node, policy = m_fee_policy] {
-                wallet::CCoinControl control;
-                quint64 revision;
-                std::shared_ptr<const CoinsListModel::Selection> selected;
-                coinselection::InputMode input_mode;
-                std::shared_ptr<const senddraft::Snapshot> draft;
-                quint64 maximum_id;
-                {
-                    std::lock_guard lock{input->mutex};
-                    control = input->control;
-                    selected = input->selected;
-                    input_mode = input->input_mode;
-                    draft = input->draft;
-                    maximum_id = input->maximum_id;
-                    revision = input->revision;
-                }
-                auto limits = opening->readOnStrand([&](interfaces::Wallet& wallet) {
-                    if (selected) for (const auto& outpoint : *selected) control.Select(outpoint);
-                    ApplySelectedInputsPolicy(control, input_mode);
-                    SendLimits out;
-                    wallet::CCoinControl automatic_control;
-                    ApplySelectedInputsPolicy(automatic_control, coinselection::InputMode::Automatic);
-                    out.available = wallet.getAvailableBalance(automatic_control);
-                    out.selected = wallet.getAvailableBalance(control);
-                    if (draft) out.gross_remainder = senddraft::GrossRemainder(*draft, maximum_id, out.selected);
-                    out.dust = node ? node->getDustRelayFee().GetFeePerK() : DUST_RELAY_TX_FEE;
-                    out.minimum_relay = policy.minimum_relay ? std::max<CAmount>(DEFAULT_MIN_RELAY_TX_FEE, policy.minimum_relay()) : DEFAULT_MIN_RELAY_TX_FEE;
-                    out.revision = revision;
-                    for (const auto target : CUSTOM_FEE_TARGETS) {
-                        auto target_control = control;
-                        target_control.m_feerate.reset();
-                        target_control.m_confirm_target = target;
-                        out.target_rates.insert(target, wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, target_control, nullptr, nullptr));
-                    }
-                    control.m_feerate.reset();
-                    feeestimate::ApplyAutomaticPolicy(wallet, control);
-                    out.selected_target_rate = control.m_feerate ? control.m_feerate->GetFeePerK()
-                        : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
-                    return out;
-                });
-                if (!limits) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                return std::move(*limits);
-            }, [post = m_fee_read_services.post, observer] {
-                post([observer] { if (observer) observer->publishSendLimits(); });
-            }, m_opening->statusPost());
-    }
+    if (!available() || m_stopping || !m_opening || !m_send_limits_task || coinSelectionPending()) return;
+    auto control = m_coin_control;
+    control.m_confirm_target = feeTargetBlocks();
+    auto selected = selectedCoins();
+    const auto input_mode = m_coins_list_model && m_coins_list_model->manualInputSelection()
+        ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
+    auto draft = m_send_recipients->draftSnapshot();
+    const auto maximum_id = m_send_recipients->recipientId(m_maximum_recipient);
+    const auto revision = ++m_send_limits_revision;
     const bool was_known = std::exchange(m_send_limits_known, false);
-    m_send_limits_query->request();
+    m_send_limits_task->replace(
+        [opening = m_opening, node = m_node, policy = m_fee_policy, control = std::move(control),
+         selected = std::move(selected), input_mode, draft = std::move(draft), maximum_id, revision]() mutable -> std::optional<SendLimits> {
+            return opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                if (selected) for (const auto& outpoint : *selected) control.Select(outpoint);
+                ApplySelectedInputsPolicy(control, input_mode);
+                SendLimits out;
+                wallet::CCoinControl automatic_control;
+                ApplySelectedInputsPolicy(automatic_control, coinselection::InputMode::Automatic);
+                out.available = wallet.getAvailableBalance(automatic_control);
+                out.selected = wallet.getAvailableBalance(control);
+                if (draft) out.gross_remainder = senddraft::GrossRemainder(*draft, maximum_id, out.selected);
+                out.dust = node ? node->getDustRelayFee().GetFeePerK() : DUST_RELAY_TX_FEE;
+                out.minimum_relay = policy.minimum_relay ? std::max<CAmount>(DEFAULT_MIN_RELAY_TX_FEE, policy.minimum_relay()) : DEFAULT_MIN_RELAY_TX_FEE;
+                out.revision = revision;
+                for (const auto target : CUSTOM_FEE_TARGETS) {
+                    auto target_control = control;
+                    target_control.m_feerate.reset();
+                    target_control.m_confirm_target = target;
+                    out.target_rates.insert(target, wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, target_control, nullptr, nullptr));
+                }
+                control.m_feerate.reset();
+                feeestimate::ApplyAutomaticPolicy(wallet, control);
+                out.selected_target_rate = control.m_feerate ? control.m_feerate->GetFeePerK()
+                    : wallet.getMinimumFee(FEE_RATE_BASIS_VBYTES, control, nullptr, nullptr);
+                return out;
+            });
+        },
+        [this](std::optional<SendLimits> limits) {
+            if (limits) applySendLimits(std::move(*limits));
+        },
+        [](std::exception_ptr) {});
     if (was_known) Q_EMIT sendLimitsChanged();
 }
 
-void WalletModel::publishSendLimits()
+void WalletModel::applySendLimits(SendLimits limits)
 {
-    if (!updatesAllowed()) return;
-    // A delivery acknowledges the query notice even when a newer selection
-    // makes this result ineligible. Otherwise later reads cannot post a fresh
-    // notice and the new selection's details remain unpublished indefinitely.
-    const auto result = m_send_limits_query->take();
-    if (coinSelectionPending() || m_stopping || !available() || !result) return;
-    if (!result->snapshot) return;
-    {
-        std::lock_guard lock{m_send_limits_input->mutex};
-        if (result->snapshot->revision != m_send_limits_input->revision) return;
-    }
-    m_available_send_balance = result->snapshot->available;
-    m_selected_send_balance = result->snapshot->selected;
+    if (!updatesAllowed() || coinSelectionPending() || m_stopping || !available()) return;
+    if (limits.revision != m_send_limits_revision) return;
+    m_available_send_balance = limits.available;
+    m_selected_send_balance = limits.selected;
     const bool was_custom_valid = customFeeRateValid();
-    m_dust_relay_fee = result->snapshot->dust;
-    m_minimum_relay_fee = result->snapshot->minimum_relay;
+    m_dust_relay_fee = limits.dust;
+    m_minimum_relay_fee = limits.minimum_relay;
     m_send_limits_known = true;
     const QPointer<WalletModel> observer{this};
     Q_EMIT sendLimitsChanged();
@@ -1924,35 +1878,32 @@ void WalletModel::publishSendLimits()
         if (!observer || m_stopping) return;
     }
     Q_EMIT sendAmountExhaustsBalanceChanged();
-    if (!observer || m_stopping) return;
-    {
-        std::lock_guard lock{m_send_limits_input->mutex};
-        if (result->snapshot->revision != m_send_limits_input->revision) return;
-    }
-    auto rates = result->snapshot->target_rates;
-    rates.insert(feeTargetBlocks(), result->snapshot->selected_target_rate);
-    if (m_fees) m_fees->observe(result->snapshot->minimum_relay, std::move(rates));
+    if (!observer || m_stopping || limits.revision != m_send_limits_revision) return;
+    auto rates = std::move(limits.target_rates);
+    rates.insert(feeTargetBlocks(), limits.selected_target_rate);
+    if (m_fees) m_fees->observe(limits.minimum_relay, std::move(rates));
     if (!observer || m_stopping) return;
     const auto draft = m_send_recipients ? m_send_recipients->draftSnapshot() : nullptr;
     if (draft && m_maximum_recipient && draft->maximum == m_maximum_recipient->identity() &&
-        m_maximum_recipient->address()->address().isEmpty() && result->snapshot->gross_remainder) {
-        QScopedValueRollback<bool> updating{m_updating_maximum, true};
-        m_maximum_recipient->amount()->setSatoshi(*result->snapshot->gross_remainder, BitcoinAmount::Origin::Model);
+        m_maximum_recipient->address()->address().isEmpty() && limits.gross_remainder) {
+        const bool previous = std::exchange(m_updating_maximum, true);
+        if (!previous) m_reentrant_edit_during_maximum = false;
+        m_maximum_recipient->amount()->setSatoshi(*limits.gross_remainder, BitcoinAmount::Origin::Model);
+        if (!observer) return;
+        m_updating_maximum = previous;
+        if (!m_updating_maximum && std::exchange(m_reentrant_edit_during_maximum, false)) {
+            invalidatePreparation();
+            if (!observer || !updatesAllowed()) return;
+            clearFeeEstimates();
+            if (!observer || !updatesAllowed()) return;
+            scheduleFeeEstimates();
+        }
     }
 }
 
-quint8 WalletModel::automaticMaximumCapabilities() const
+void WalletModel::noteReentrantMaximumEdit()
 {
-    return quint8((m_metadata_known ? 1 : 0) | (m_private_keys_disabled ? 2 : 0) | (m_external_signer ? 4 : 0) |
-                  (isEncrypted() ? 8 : 0) | (isLocked() ? 16 : 0) | (m_can_get_addresses ? 32 : 0) | (m_taproot ? 64 : 0));
-}
-void WalletModel::invalidateAutomaticMaximum()
-{
-    if (!m_automatic_maximum) return;
-    m_automatic_maximum.reset();
-    // A foreign edit may reenter inside the automatic amount signal. The old
-    // GUI result must not finish that newer intent before its draft is ready.
-    if (m_updating_maximum) ++m_fee_estimate_request_id;
+    if (m_updating_maximum) m_reentrant_edit_during_maximum = true;
 }
 void WalletModel::publishAutomaticMaximum(CAmount amount)
 {
@@ -1960,33 +1911,23 @@ void WalletModel::publishAutomaticMaximum(CAmount amount)
     const auto recipient = m_maximum_recipient;
     const auto draft = m_send_recipients->draftSnapshot();
     if (!draft || draft->maximum != recipient->identity() || recipient->amount()->satoshi() == amount) return;
-    m_automatic_maximum = AutomaticMaximum{recipient, recipient->identity(), recipient->validationVersion() + 1,
-        m_fee_estimate_request_id, amount, m_send_recipients->count(), automaticMaximumCapabilities()};
     const QPointer<WalletModel> observer{this};
     const bool previous = std::exchange(m_updating_maximum, true);
+    if (!previous) m_reentrant_edit_during_maximum = false;
     recipient->amount()->setSatoshi(amount, BitcoinAmount::Origin::Model);
-    if (observer) m_updating_maximum = previous;
-}
-void WalletModel::scheduleFeesForRecipientValidation()
-{
-    if (m_automatic_maximum && !m_stopping && available() && m_send_recipients) {
-        const auto& pending = *m_automatic_maximum;
-        if (pending.recipient && m_maximum_recipient == pending.recipient &&
-            pending.recipient->identity() == pending.item_id && pending.recipient->validationVersion() == pending.revision &&
-            pending.recipient->amount()->satoshi() == pending.amount && m_send_recipients->count() == pending.count &&
-            automaticMaximumCapabilities() == pending.capabilities &&
-            m_fee_estimate_request_id == pending.fee_request) {
-            if (m_send_recipients->draftSnapshot()) m_automatic_maximum.reset();
-            return;
-        }
+    if (!observer) return;
+    m_updating_maximum = previous;
+    if (!m_updating_maximum && std::exchange(m_reentrant_edit_during_maximum, false)) {
+        invalidatePreparation();
+        if (!observer || !updatesAllowed()) return;
+        clearFeeEstimates();
+        if (!observer || !updatesAllowed()) return;
+        scheduleFeeEstimates();
     }
-    invalidateAutomaticMaximum();
-    scheduleFeeEstimates();
 }
 void WalletModel::scheduleFeeEstimates()
 {
     if (!updatesAllowed() || m_updating_maximum || m_fee_read_services.timer == nullptr) return;
-    m_automatic_maximum.reset();
     const QPointer<WalletModel> observer{this};
     const auto prior_request = m_fee_estimate_request_id;
     const auto timer = m_fee_read_services.timer;
@@ -2003,8 +1944,7 @@ void WalletModel::scheduleFeeEstimates()
         return;
     }
     const auto request = ++m_fee_estimate_request_id;
-    invalidateFeeRead(false, true);
-    if (!observer || !updatesAllowed() || request != m_fee_estimate_request_id) return;
+    if (m_fee_estimate_task) m_fee_estimate_task->discard();
     if (!m_fees) { clearFeeEstimates(); return; }
     m_fees->invalidateEstimate(FeeSelectionModel::Scheduled);
     if (!observer || !updatesAllowed() || request != m_fee_estimate_request_id) return;
@@ -2026,25 +1966,50 @@ void WalletModel::requestFeeEstimatesNow()
     if (input.custom_fee_enabled && !input.custom_rate_per_kvb) { clearFeeEstimates(); return; }
     input.dependencies = {input.draft->revision, input.draft->intent_revision, m_coins_list_model ? m_coins_list_model->selectionVersion() : 0, m_fees->selectionVersion(), m_fee_backend_revision, m_fees->statusVersion()};
     const auto request = ++m_fee_estimate_request_id;
-    if (m_fees) m_fees->invalidateEstimate(FeeSelectionModel::Scheduled);
-    if (m_fee_reader) m_fee_reader->request(request, std::move(input));
+    const auto dependencies = input.dependencies;
+    const auto read = m_fee_read_services.read;
+    const bool accepted = m_fee_estimate_task && m_fee_estimate_task->replace(
+        [read, input = std::move(input)]() mutable {
+            feeestimate::PrepareInput(input);
+            auto result = read(input);
+            feeestimate::ValidateResult(input, result);
+            return result;
+        },
+        [this, request, dependencies](FeeReadResult result) {
+            applyFeeEstimate(request, dependencies, std::move(result));
+        },
+        [this, request, dependencies](std::exception_ptr error) {
+            applyFeeEstimate(request, dependencies, feeestimate::ReadFailure(error));
+        });
+    if (!accepted) {
+        FeeReadResult failure;
+        failure.error = feeestimate::Error::Rejected;
+        failure.message = QStringLiteral("The fee estimate could not be updated. Try again.");
+        applyFeeEstimate(request, dependencies, std::move(failure));
+        return;
+    }
+    if (m_fees) m_fees->invalidateEstimate(FeeSelectionModel::Reading);
 }
 
-void WalletModel::publishFeeEstimates()
+void WalletModel::applyFeeEstimate(quint64 request, feeestimate::Dependencies dependencies, FeeReadResult result)
 {
-    if (!updatesAllowed() || m_stopping || !m_fee_reader) return;
-    const auto estimate = m_fee_reader->take(); if (!estimate || estimate->revision != m_fee_estimate_request_id) return;
-    const auto request = m_fee_estimate_request_id;
+    if (!updatesAllowed() || m_stopping || !m_fees || request != m_fee_estimate_request_id) return;
+    const bool success = result.error == feeestimate::Error::None;
     const QPointer<WalletModel> observer{this};
-    m_fees->publishEstimate(estimate->phase, estimate->result, estimate->fresh, estimate->observed_dependencies, !estimate->fresh && estimate->source_revision != 0);
+    m_fees->publishEstimate(success ? feeestimate::Phase::Current : feeestimate::Phase::Failed,
+        std::move(result), success, dependencies, false);
     if (!observer || !updatesAllowed() || request != m_fee_estimate_request_id) return;
-    if (const auto preview = selectedFeePreview(); estimate->fresh && m_maximum_recipient && preview && preview->maximum_amount) publishAutomaticMaximum(*preview->maximum_amount);
+    if (const auto preview = selectedFeePreview(); success && m_maximum_recipient && preview && preview->maximum_amount) {
+        publishAutomaticMaximum(*preview->maximum_amount);
+    }
 }
 
 void WalletModel::clearFeeEstimates()
 {
     if (!updatesAllowed()) return;
-    ++m_fee_estimate_request_id; invalidateFeeRead();
+    if (m_updating_maximum) { noteReentrantMaximumEdit(); return; }
+    ++m_fee_estimate_request_id;
+    if (m_fee_estimate_task) m_fee_estimate_task->discard();
     if (m_fees) m_fees->invalidateEstimate();
 }
 
@@ -2188,7 +2153,7 @@ quint64 WalletModel::requestPrepareTransactionInternal(std::optional<QString> pa
     // Terminal outcomes have independent Native value ownership. Close their
     // operation slots before reserving a successor so a capacity failure can
     // recover without requiring the wallet model to be destroyed.
-    m_preparation.reset(); m_preparation_hold.reset();
+    if (m_preparation_task) { m_preparation_task->close(); m_preparation_task.reset(); }
     const auto opening = m_opening;
     const quint64 id = ++m_next_preparation_id;
     const auto current_state = preparationInfo();
@@ -2355,26 +2320,30 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
         reject(transactionattempt::Phase::Failed, tr("The transaction could not be prepared. Try again."));
         return;
     }
-    auto operation = std::make_shared<execution::AsyncCommand<walletprepare::Result>>(
-        [post = guithread::ReliablePost(m_fee_read_services.post), observer] {
-            post([observer] { if (observer) observer->publishPreparation(); });
-        });
-    auto native_owner = std::make_shared<std::shared_ptr<execution::AsyncCommand<walletprepare::Result>>>(operation);
-    auto hold = opening->holdDeletion([native_owner] { native_owner->reset(); });
-    if (!unchanged()) return;
     auto output = walletopening::DeleteOffGui<walletprepare::Result>(opening, [] { return std::make_unique<walletprepare::Result>(); });
     if (!unchanged()) return;
-    if (!hold || !output) {
+    if (!output) {
         reject(transactionattempt::Phase::Failed, tr("Transaction review is unavailable."));
         return;
     }
-    m_preparation = operation;
-    m_preparation_hold = std::move(hold);
-    const auto started = operation->startWith([opening, action, request, output](auto done, auto failed) {
-        return opening->perform(action, [request, output](interfaces::Wallet& wallet) {
-            return walletprepare::ExecuteInto(wallet, std::move(*request), output);
-        }, std::move(done), std::move(failed));
-    });
+    auto task = std::make_unique<execution::AsyncTask>(
+        opening->actionPost(action), std::function<void()>{}, guithread::ReliablePost(m_fee_read_services.post));
+    const execution::AsyncTask* task_ptr = task.get();
+    m_preparation_task = std::move(task);
+    const bool started = m_preparation_task->tryRun(
+        [opening, request = std::move(request), output = std::move(output)]() mutable {
+            return opening->withWallet([&](interfaces::Wallet& wallet) {
+                return walletprepare::ExecuteInto(wallet, std::move(*request), std::move(output));
+            });
+        },
+        [this, task_ptr](walletprepare::Result value) mutable {
+            publishPreparation(task_ptr, std::move(value));
+        },
+        [this, task_ptr](std::exception_ptr) {
+            walletprepare::Result value;
+            value.error = walletprepare::Error::Failed;
+            publishPreparation(task_ptr, std::move(value));
+        });
     if (!started) {
         reject(transactionattempt::Phase::Failed, tr("The transaction could not be prepared. Try again."));
         return;
@@ -2384,14 +2353,10 @@ void WalletModel::startPreparation(transactionattempt::Result submit_result,
     if (unchanged()) Q_EMIT preparationChanged();
 }
 
-void WalletModel::publishPreparation()
+void WalletModel::publishPreparation(const execution::AsyncTask* task, walletprepare::Result value)
 {
     if (!updatesAllowed()) return;
-    if (!m_preparation || !preparationBusy() || !available()) return;
-    const auto result = m_preparation->result();
-    if (!result) return;
-    auto value = result->value.value_or(walletprepare::Result{});
-    if (result->error) value.error = walletprepare::Error::Failed;
+    if (!m_preparation_task || m_preparation_task.get() != task || !preparationBusy() || !available()) return;
     const auto attempt_id = m_preparation_state.attempt_id;
     const auto current_info = preparationInfo();
     auto installed_review = m_current_review_identity;
@@ -2403,15 +2368,14 @@ void WalletModel::publishPreparation()
     const QPointer<WalletModel> observer{this};
     const auto post = guithread::ReliablePost(m_fee_read_services.post);
     const auto opening = m_opening;
-    const auto command = m_preparation;
     const auto outcome = value.error;
     const auto candidate = value.review;
     m_transaction_attempt->resolve(attempt_id, current_info, outcome, candidate, installed_review,
-        [observer, post, value = std::move(value), attempt_id, current_info, opening, command](auto resolution) mutable {
+        [observer, post, value = std::move(value), attempt_id, current_info, opening, task](auto resolution) mutable {
             post([observer, resolution = std::move(resolution), value = std::move(value),
-                  attempt_id, current_info, opening, command]() mutable {
+                  attempt_id, current_info, opening, task]() mutable {
                 if (observer) observer->applyPreparationResolution(std::move(resolution), std::move(value),
-                    attempt_id, current_info, opening, command);
+                    attempt_id, current_info, opening, task);
             });
         });
 }
@@ -2419,10 +2383,10 @@ void WalletModel::publishPreparation()
 void WalletModel::applyPreparationResolution(transactionattempt::Result resolution,
     walletprepare::Result effect, transactionattempt::AttemptId attempt_id,
     transactionattempt::CurrentState current_info, std::shared_ptr<walletopening::Session> opening,
-    std::shared_ptr<execution::AsyncCommand<walletprepare::Result>> command)
+    const execution::AsyncTask* task)
 {
     if (!updatesAllowed() || !opening || !opening->available() || m_opening != opening ||
-        m_preparation != command || m_preparation_state.id != attempt_id.id || !available()) return;
+        m_preparation_task.get() != task || m_preparation_state.id != attempt_id.id || !available()) return;
     if (resolution.transition != transactionattempt::Transition::Accepted) {
         publishPreparationState(std::move(resolution.snapshot));
         return;
@@ -3409,7 +3373,7 @@ void WalletModel::useCurrentFlow(QVariantMap flow)
     m_flow_unit = m_display_unit;
     m_current_flow = std::move(flow);
     ++m_flow_revision;
-    { std::lock_guard lock{m_flow_input->mutex}; ++m_flow_input->revision; }
+    if (m_flow_task) m_flow_task->discard();
     const QPointer<WalletModel> observer{this};
     publishFlowDetails();
     if (!observer || !available()) return;
@@ -3428,64 +3392,34 @@ void WalletModel::requestCurrentFlow()
     m_flow_document = m_current_transaction->psbt();
     m_flow_proof = m_current_transaction->feeProof();
     m_flow_unit = m_display_unit;
-    {
-        std::lock_guard lock{m_flow_input->mutex};
-        m_flow_input->transaction = transaction;
-        m_flow_input->document = m_current_transaction->psbt();
-        m_flow_input->proof = m_current_transaction->feeProof();
-        m_flow_input->recipients = m_current_transaction->reviewedAddresses();
-        m_flow_input->notes = m_current_transaction->recipientLabels();
-        m_flow_input->unit = m_display_unit;
-        ++m_flow_input->revision;
-    }
-    if (!m_flow_query) {
-        const QPointer<WalletModel> observer{this};
-        m_flow_query = std::make_shared<execution::SnapshotQuery<ReviewFlowResult>>(
-            [opening = m_opening, input = m_flow_input] {
-                CTransactionRef transaction;
-                std::shared_ptr<const PartiallySignedTransaction> document;
-                std::shared_ptr<const psbtfee::Analysis> proof;
-                QSet<QString> recipients;
-                QMap<QString, QString> notes;
-                int unit; quint64 revision;
-                {
-                    std::lock_guard lock{input->mutex};
-                    transaction = input->transaction; document = input->document; proof = input->proof;
-                    recipients = input->recipients; notes = input->notes; unit = input->unit; revision = input->revision;
-                }
-                ReviewFlowResult result; result.revision = revision;
-                try {
-                    auto flow = opening->readOnStrand([&](interfaces::Wallet& wallet) {
-                        return psbtwork::CollectReviewFlow(wallet, transaction, document, proof, recipients, unit, notes);
-                    });
-                    if (!flow) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                    result.flow = std::move(*flow);
-                } catch (...) {
-                    result.flow.clear();
-                    result.error = tr("The transaction flow could not be refreshed.");
-                }
-                return result;
-            }, [post = m_fee_read_services.post, observer] {
-                post([observer] { if (observer) observer->publishCurrentFlow(); });
-            }, m_opening->statusPost());
-    }
+    auto document = m_current_transaction->psbt();
+    auto proof = m_current_transaction->feeProof();
+    auto recipients = m_current_transaction->reviewedAddresses();
+    auto notes = m_current_transaction->recipientLabels();
+    const int unit = m_display_unit;
     const QPointer<WalletModel> observer{this};
     if (m_flow_details) m_flow_details->clearSource();
-    if (!observer || !available()) return;
-    m_flow_query->request();
+    if (!observer || !available() || !m_flow_task) return;
+    m_flow_task->replace(
+        [opening = m_opening, transaction, document = std::move(document), proof = std::move(proof),
+         recipients = std::move(recipients), notes = std::move(notes), unit]() {
+            return opening->readOnStrand([&](interfaces::Wallet& wallet) {
+                return psbtwork::CollectReviewFlow(wallet, transaction, document, proof, recipients, unit, notes);
+            });
+        },
+        [this](std::optional<QVariantMap> flow) {
+            applyCurrentFlow(flow ? std::move(*flow) : QVariantMap{});
+        },
+        [this](std::exception_ptr) {
+            applyCurrentFlow({});
+        });
     Q_EMIT currentTransactionFlowChanged();
 }
 
-void WalletModel::publishCurrentFlow()
+void WalletModel::applyCurrentFlow(QVariantMap flow)
 {
-    if (!updatesAllowed()) return;
-    const auto result = m_flow_query->take();
-    if (!available() || !result) return;
-    if (result->snapshot) {
-        std::lock_guard lock{m_flow_input->mutex};
-        if (result->snapshot->revision != m_flow_input->revision) return;
-    }
-    m_current_flow = result->snapshot ? result->snapshot->flow : QVariantMap{};
+    if (!updatesAllowed() || !available()) return;
+    m_current_flow = std::move(flow);
     ++m_flow_revision;
     const QPointer<WalletModel> observer{this};
     publishFlowDetails();

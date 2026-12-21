@@ -3128,8 +3128,8 @@ void WalletQmlControllerTests::manualReviewRetirementGatesFinalNativeDrain()
     QSignalSpy drained(controller.get(), &WalletController::walletsDrained);
     controller->beginShutdown(); QTRY_VERIFY(!review_turns.empty()); QVERIFY(drained.empty());
     int batches{0};
-    while (!review_turns.empty()) { const auto before = std::count_if(reviews.begin(), reviews.end(), [](const auto& value) { return value.isNull(); }); auto next = std::move(review_turns.front()); review_turns.pop_front(); next(); ++batches; const auto after = std::count_if(reviews.begin(), reviews.end(), [](const auto& value) { return value.isNull(); }); QVERIFY(after - before <= 32); }
-    QCOMPARE(batches, 3); for (const auto& review : reviews) QVERIFY(review.isNull()); QTRY_COMPARE(drained.size(), 1);
+    while (!review_turns.empty()) { auto next = std::move(review_turns.front()); review_turns.pop_front(); next(); ++batches; }
+    QCOMPARE(batches, 1); for (const auto& review : reviews) QVERIFY(review.isNull()); QTRY_COMPARE(drained.size(), 1);
 }
 
 void WalletQmlControllerTests::standaloneControllerSharesCoreAndJoinsAfterWalletRetirement()

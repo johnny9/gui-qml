@@ -10,7 +10,7 @@
 #include <uint256.h>
 
 namespace walletbalance {
-Reader::Read WalletRead(std::weak_ptr<walletopening::Session> opening)
+Read WalletRead(std::weak_ptr<walletopening::Session> opening)
 {
     return [opening = std::move(opening)] {
         const auto session = opening.lock();

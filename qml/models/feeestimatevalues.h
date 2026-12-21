@@ -10,6 +10,7 @@
 #include <QHash>
 #include <QSet>
 #include <QString>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <set>
@@ -61,4 +62,9 @@ struct FeeReadResult {
     feeestimate::Error error{feeestimate::Error::None};
     QString message;
 };
+namespace feeestimate {
+void PrepareInput(FeeReadInput& input);
+void ValidateResult(const FeeReadInput& input, FeeReadResult& result);
+FeeReadResult ReadFailure(std::exception_ptr error);
+}
 #endif // BITCOIN_QML_MODELS_FEEESTIMATEVALUES_H

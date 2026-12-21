@@ -199,7 +199,6 @@ if(ENABLE_WALLET)
     test_walletreservations.cpp
     test_walletsettings.cpp
     test_walletbalanceread.cpp
-    test_walletbalancereader.cpp
   )
 endif()
 

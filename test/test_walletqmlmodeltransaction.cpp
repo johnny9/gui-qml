@@ -420,14 +420,10 @@ void WalletQmlModelTransactionTests::removingRecipientUpdatesTotalOnce()
 
     QSignalSpy total_changed_spy{recipients.get(), &SendRecipientsListModel::totalAmountChanged};
     recipients->remove();
-    // Removal admits the original aggregate work; it cannot calculate or
-    // publish that Domain result on the calling GUI turn.
-    QCOMPARE(recipients->totalAmountSatoshi(), 3000);
-    QCOMPARE(total_changed_spy.count(), 0);
-    settle();
     QCOMPARE(recipients->totalAmountSatoshi(), 1000);
     QCOMPARE(total_changed_spy.count(), 1);
     settle();
+    QCOMPARE(recipients->totalAmountSatoshi(), 1000);
     QCOMPARE(total_changed_spy.count(), 1);
     recipients->close(); recipients.reset(); settle();
     QVERIFY(fixture.worker.quiescent());

@@ -5,13 +5,25 @@
 #ifndef BITCOIN_QML_WALLETBALANCEREAD_H
 #define BITCOIN_QML_WALLETBALANCEREAD_H
 
-#include <qml/models/walletbalancereader.h>
-
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace walletopening { class Session; }
 namespace walletbalance {
-Reader::Read WalletRead(std::weak_ptr<walletopening::Session> opening);
+enum class Status { Ready, Busy, Unavailable, Failed, Rejected, Closed };
+struct Snapshot {
+    int64_t trusted{0};
+    std::string observed_block;
+};
+struct Result {
+    Status status{Status::Unavailable};
+    std::optional<Snapshot> snapshot;
+};
+using Read = std::function<Result()>;
+Read WalletRead(std::weak_ptr<walletopening::Session> opening);
 } // namespace walletbalance
 
 #endif // BITCOIN_QML_WALLETBALANCEREAD_H
