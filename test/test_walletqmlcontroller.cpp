@@ -2338,16 +2338,13 @@ void WalletQmlControllerTests::earlierNotificationKeepsItsOriginWhenCreationStar
     controller.creation()->create(WalletCreationModel::WatchOnly, "crossed", VALID_XPUB);
     QVERIFY(controller.walletLoadInProgress());
     QCOMPARE(CreationState(controller.creation()), WalletController::WalletOperationState::WalletOperationPending);
-    QCOMPARE(loader.create_wallet_calls, 0);
-    probe->metadata_release.release();
-    // Both effects use the original serialized Core lane. The GUI command was
-    // admitted while metadata was held; let Native metadata finish before
-    // waiting for Native creation. Keep GUI publication held during this phase
-    // so its name-registry update cannot turn the intended creation into a
-    // preflight-only conflict. The queued earlier notification is released below.
+    // Creation runs on its own pre-session Core strand while the earlier
+    // notification is held in metadata. Wait for createWallet to enter before
+    // releasing metadata so the earlier notification cannot turn creation into
+    // a preflight-only conflict, then confirm the earlier notification's
+    // captured origin survives the later same-name GUI create attempt.
     QVERIFY(probe->create_entered.tryAcquire(1, 5000));
-    // This wallet was announced before the new command began. Its captured
-    // producer context must survive the later same-name GUI create attempt.
+    probe->metadata_release.release();
     QTRY_VERIFY(controller.isWalletOpen("crossed"));
     QCOMPARE(controller.openWallets().size(), 1);
     QVERIFY(controller.walletLoadInProgress());

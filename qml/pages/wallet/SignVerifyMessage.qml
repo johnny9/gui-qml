@@ -22,8 +22,8 @@ SettingsPage {
     readonly property bool verifyResultSuccess: signVerifyModel ? signVerifyModel.verificationValid : false
     property int initialTab: SignVerifyMessage.SignTab
     property int selectedMode: root.initialTab
-    onVisibleChanged: if (!root.visible && signPassphrasePopup.visible) signPassphrasePopup.close()
-    onSignVerifyModelChanged: if (signPassphrasePopup.visible) signPassphrasePopup.close()
+    onVisibleChanged: if (!root.visible && signPassphrasePopup && signPassphrasePopup.visible) signPassphrasePopup.close()
+    onSignVerifyModelChanged: if (signPassphrasePopup && signPassphrasePopup.visible) signPassphrasePopup.close()
 
     enum Tabs { SignTab, VerifyTab }
     readonly property bool signingComplete: !!root.signVerifyModel

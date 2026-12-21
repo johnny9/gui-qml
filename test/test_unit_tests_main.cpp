@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QApplication>
+#include <QDir>
 #include <QTemporaryDir>
 #include <QEventLoop>
 #include <QStringList>
@@ -33,6 +34,11 @@ int main(int argc, char* argv[])
     // the machine across runs.
     QTemporaryDir settings_sandbox;
     qputenv("XDG_CONFIG_HOME", (settings_sandbox.path() + QStringLiteral("/config")).toUtf8());
+#ifndef Q_OS_WIN
+    const QString home_sandbox{settings_sandbox.path() + QStringLiteral("/home")};
+    QDir().mkpath(home_sandbox);
+    qputenv("HOME", home_sandbox.toUtf8());
+#endif
     // Runner options are removed before Qt consumes its unchanged function,
     // data-row and logging arguments. --list-test-classes needs no application
     // or test object. --test-class=NAME overrides a valid legacy environment

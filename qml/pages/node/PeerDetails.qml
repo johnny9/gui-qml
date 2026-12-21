@@ -20,10 +20,10 @@ Page {
     property bool compact: SizeClass.isCompact(width)
     property Item popupParent: null
     property int sectionIndex: 0
-    readonly property var commands: ApplicationModels.nodeModel.peerCommands
-    readonly property bool confirmationVisible: commands.prompt !== PeerCommandModel.None
-    readonly property bool actionPending: commands.pending
-    readonly property string operationError: commands.errorText
+    readonly property PeerCommandModel commands: ApplicationModels.nodeModel.peerCommands
+    readonly property bool confirmationVisible: root.commands.prompt !== PeerCommandModel.None
+    readonly property bool actionPending: root.commands.pending
+    readonly property string operationError: root.commands.errorText
     property real maximumContentWidth: 840
     property real contentHorizontalPadding: Theme.space.pagePadding(width)
 
@@ -184,7 +184,7 @@ Page {
                 objectName: "peerCommandStatus"
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignLeft
-                visible: commands.pending
+                visible: root.commands.pending
                 text: qsTr("Waiting for the peer command…")
                 font: Theme.text.description.font
                 color: Theme.color.neutral7
@@ -254,67 +254,67 @@ Page {
     AlertPopup {
         id: banConfirmation
         objectName: "banConfirmationPopup"
-        readonly property string durationLabel: commands.banDurationText
-        shown: commands.prompt === PeerCommandModel.Ban && commands.promptOwner === root
-        onCloseRequested: commands.cancel(root)
+        readonly property string durationLabel: root.commands.banDurationText
+        shown: root.commands.prompt === PeerCommandModel.Ban && root.commands.promptOwner === root
+        onCloseRequested: root.commands.cancel(root)
         // Closing by any route drops the command it asked about.
-        onClosed: if (commands.prompt === PeerCommandModel.Ban) commands.cancel(root)
+        onClosed: if (root.commands.prompt === PeerCommandModel.Ban) root.commands.cancel(root)
         parent: root.popupParent ? root.popupParent : root
         title: qsTr("Ban peer?")
-        message: commands.targetAddress.length > 0
-            ? qsTr("Ban %1 for %2?").arg(commands.targetAddress).arg(banConfirmation.durationLabel)
+        message: root.commands.targetAddress.length > 0
+            ? qsTr("Ban %1 for %2?").arg(root.commands.targetAddress).arg(banConfirmation.durationLabel)
             : qsTr("Ban this peer for %1?").arg(banConfirmation.durationLabel)
         AlertAction {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
             buttonObjectName: "banCancelButton"
-            onTriggered: commands.cancel(root)
+            onTriggered: root.commands.cancel(root)
         }
         AlertAction {
             text: qsTr("Ban")
             role: AlertAction.Destructive
             buttonObjectName: "banConfirmButton"
-            enabled: commands.prompt === PeerCommandModel.Ban && commands.promptOwner === root
+            enabled: root.commands.prompt === PeerCommandModel.Ban && root.commands.promptOwner === root
             // Confirming ends the prompt, which closes the alert.
             closesPopup: false
-            onTriggered: commands.confirm(root)
+            onTriggered: root.commands.confirm(root)
         }
     }
 
     AlertPopup {
         id: disconnectConfirmation
         objectName: "disconnectConfirmationPopup"
-        shown: commands.prompt === PeerCommandModel.Disconnect && commands.promptOwner === root
-        onCloseRequested: commands.cancel(root)
+        shown: root.commands.prompt === PeerCommandModel.Disconnect && root.commands.promptOwner === root
+        onCloseRequested: root.commands.cancel(root)
         // Closing by any route drops the command it asked about.
-        onClosed: if (commands.prompt === PeerCommandModel.Disconnect) commands.cancel(root)
+        onClosed: if (root.commands.prompt === PeerCommandModel.Disconnect) root.commands.cancel(root)
         parent: root.popupParent ? root.popupParent : root
         title: qsTr("Disconnect peer?")
-        message: commands.targetAddress.length > 0
-            ? qsTr("Disconnect from %1? The peer may reconnect automatically.").arg(commands.targetAddress)
+        message: root.commands.targetAddress.length > 0
+            ? qsTr("Disconnect from %1? The peer may reconnect automatically.").arg(root.commands.targetAddress)
             : qsTr("Disconnect this peer? The peer may reconnect automatically.")
         AlertAction {
             text: qsTr("Cancel")
             role: AlertAction.Cancel
             buttonObjectName: "disconnectCancelButton"
-            onTriggered: commands.cancel(root)
+            onTriggered: root.commands.cancel(root)
         }
         AlertAction {
             text: qsTr("Disconnect")
             role: AlertAction.Destructive
             buttonObjectName: "disconnectConfirmButton"
-            enabled: commands.prompt === PeerCommandModel.Disconnect && commands.promptOwner === root
+            enabled: root.commands.prompt === PeerCommandModel.Disconnect && root.commands.promptOwner === root
             // Confirming ends the prompt, which closes the alert.
             closesPopup: false
-            onTriggered: commands.confirm(root)
+            onTriggered: root.commands.confirm(root)
         }
     }
 
     AlertPopup {
         id: peerActionError
         objectName: "peerActionErrorPopup"
-        shown: root.visible && commands.errorShown && commands.errorOwner === root
-        onCloseRequested: commands.dismissError(root)
+        shown: root.visible && root.commands.errorShown && root.commands.errorOwner === root
+        onCloseRequested: root.commands.dismissError(root)
         parent: root.popupParent ? root.popupParent : root
         title: qsTr("Peer action failed")
         messageObjectName: "actionErrorMessage"

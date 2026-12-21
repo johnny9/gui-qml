@@ -394,7 +394,7 @@ public:
     bool sendBusy() const { return m_send_running; }
     QString transactionError() const { return m_transaction_error; }
     bool transactionNeedsUnlock() const { return m_transaction_needs_unlock; }
-    bool currentTransactionCanSend() const { return m_current_transaction && m_current_transaction->canSend(); }
+    bool currentTransactionCanSend() const { return available() && m_current_transaction && m_current_transaction->canSend(); }
     bool currentTransactionCanSignOnly() const
     {
         return available() && m_current_transaction && m_current_transaction->psbt() && m_current_transaction->canSign() && m_current_transaction->keyCanSign()
@@ -402,7 +402,7 @@ public:
     }
     bool currentTransactionNeedsRevalidation() const;
     bool transactionFeePending() const { return m_psbt_fee_pending; }
-    bool currentTransactionCanBroadcast() const { return m_current_transaction && m_current_transaction->canBroadcast(); }
+    bool currentTransactionCanBroadcast() const { return available() && m_current_transaction && m_current_transaction->canBroadcast(); }
     QString currentTransactionReviewMessage() const { return m_current_transaction ? m_current_transaction->reviewMessage() : QString{}; }
     QString settingsError() const { return m_settings_error; }
     void setNode(interfaces::Node* node);

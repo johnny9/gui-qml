@@ -298,12 +298,12 @@ void RequestSharingModel::onReadDone(requestshare::Source source, uint64_t view_
     const auto payload = cache->source.payload;
     const bool started = m_render_task->replace(
         [render, payload] { return render ? render(payload) : QImage{}; },
-        [this, cache, view_id](QImage image) {
+        [this, cache, view_id](QImage image) mutable {
             if (ValidQrImage(image)) cache->image = std::move(image);
             else cache->qr_error = requestshare::Error::QrEncoding;
             publish(std::move(cache), view_id);
         },
-        [this, cache, view_id](std::exception_ptr) {
+        [this, cache, view_id](std::exception_ptr) mutable {
             cache->qr_error = requestshare::Error::QrEncoding;
             publish(std::move(cache), view_id);
         });

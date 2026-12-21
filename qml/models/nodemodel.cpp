@@ -1348,8 +1348,9 @@ bool NodeModel::showRuntimeDialogOnGuiThread(const QString& message, unsigned in
         m_startup_warning_id = id;
         m_startup_warning_pending = true;
     }
+    const QPointer<NodeModel> observer{this};
     enqueueRuntimePrompt(std::move(prompt));
-    return m_startup_warning_pending;
+    return observer && m_startup_warning_pending;
 }
 
 void NodeModel::enqueueRuntimePrompt(PendingPrompt prompt)
@@ -1373,10 +1374,11 @@ void NodeModel::showNextRuntimePrompt()
 {
     if (m_closed || m_shutdown_requested || m_workers_stopping) return;
     const QPointer<NodeModel> observer{this};
+    const bool had_prompt = m_runtime_prompt != nullptr || m_runtime_dialog_visible;
     clearRuntimeDialogs(false);
     if (!observer || m_closed || m_shutdown_requested || m_workers_stopping) return;
     if (m_prompt_queue.empty()) {
-        Q_EMIT runtimeDialogChanged();
+        if (had_prompt) Q_EMIT runtimeDialogChanged();
         return;
     }
     const auto& current = m_prompt_queue.front();
@@ -1391,7 +1393,8 @@ void NodeModel::showNextRuntimePrompt()
     }
     RuntimePromptModel::Callbacks callbacks{
         [observer](uint64_t id) {
-            return observer && observer->m_runtime_prompt && observer->m_runtime_prompt->id() == id;
+            return observer && observer->m_runtime_prompt && observer->m_runtime_prompt->id() == id
+                && !observer->m_prompt_queue.empty() && observer->m_prompt_queue.front().id == id;
         },
         [observer](uint64_t id, uint32_t button) {
             return observer && observer->completeRuntimePrompt(id, button);
@@ -1431,7 +1434,14 @@ bool NodeModel::completeRuntimePrompt(uint64_t id, std::optional<uint32_t> butto
         if (button) entry.answer->answer(*button);
         else entry.answer->cancel();
     }
-    showNextRuntimePrompt();
+    // Advance on a queued GUI turn so QML's Instantiator does not destroy the
+    // active NodeRuntimeDialog delegate while its button handler is still
+    // calling root.prompt.answer(...) and root.close() (which segfaults in Qt
+    // 6.4 QQuickPopup::close()).
+    const QPointer<NodeModel> observer{this};
+    m_services.post([observer] {
+        if (observer) observer->showNextRuntimePrompt();
+    });
     return true;
 }
 

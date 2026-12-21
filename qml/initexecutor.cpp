@@ -12,6 +12,7 @@
 #include <QPointer>
 
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -91,6 +92,7 @@ struct QmlInitExecutor::State {
     {
         if (state->shutdown_dispatched.exchange(true)) return true;
         return state->node_queue->post([state, observer] {
+            std::optional<QString> runaway_msg;
             try {
                 if (state->init_threw.load()) {
                     state->closeSubscription();
@@ -110,8 +112,12 @@ struct QmlInitExecutor::State {
             } catch (...) {
                 state->lifecycle_failed->store(true);
                 state->closed->store(true);
-                const QString msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
-                state->post([observer, msg] { if (observer) observer->handleRunawayException(msg); });
+                runaway_msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
+            }
+            if (runaway_msg) {
+                state->post([observer, msg = std::move(*runaway_msg)] {
+                    if (observer) observer->handleRunawayException(msg);
+                });
             }
         });
     }
@@ -201,6 +207,7 @@ void QmlInitExecutor::initialize()
 
     const auto state = m_state;
     const bool accepted = state->node_queue->post([state, observer] {
+        std::optional<QString> runaway_msg;
         try {
             InitializationOutcome result;
             if (state->closed->load()) {
@@ -242,8 +249,12 @@ void QmlInitExecutor::initialize()
             state->lifecycle_failed->store(true);
             state->closed->store(true);
             state->record(StartupOutcome::Uncertain);
-            const QString msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
-            state->post([observer, msg] { if (observer) observer->handleRunawayException(msg); });
+            runaway_msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
+        }
+        if (runaway_msg) {
+            state->post([observer, msg = std::move(*runaway_msg)] {
+                if (observer) observer->handleRunawayException(msg);
+            });
         }
     });
     if (!accepted) diagnosticTransportFailed();
@@ -288,6 +299,7 @@ void QmlInitExecutor::dispatchInterrupt()
     const QPointer<QmlInitExecutor> observer{this};
     const auto state = m_state;
     const bool accepted = state->priority_queue->post([state, observer] {
+        std::optional<QString> runaway_msg;
         try {
             state->node.startShutdown();
 #ifdef ENABLE_TEST_AUTOMATION
@@ -309,8 +321,12 @@ void QmlInitExecutor::dispatchInterrupt()
         } catch (...) {
             state->lifecycle_failed->store(true);
             state->closed->store(true);
-            const QString msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
-            state->post([observer, msg] { if (observer) observer->handleRunawayException(msg); });
+            runaway_msg = PrepareRunawayException(std::current_exception(), state->diagnostic_loss);
+        }
+        if (runaway_msg) {
+            state->post([observer, msg = std::move(*runaway_msg)] {
+                if (observer) observer->handleRunawayException(msg);
+            });
         }
     });
     if (!accepted) diagnosticTransportFailed();

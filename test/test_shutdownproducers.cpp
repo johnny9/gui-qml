@@ -30,6 +30,7 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <future>
 #include <thread>
 
 #ifndef BITCOINQML_NO_TEST_MAIN
@@ -346,6 +347,11 @@ private Q_SLOTS:
         peers.beginShutdown();
         bans.beginShutdown();
         clock.stop();
+        // Let any initial constructor reads already queued before shutdown finish
+        // without closing list_node_queue, so post-shutdown calls still exercise
+        // the stopped-view guards rather than queue rejection.
+        std::promise<void> drained;
+        if (list_node_queue->post([&drained] { drained.set_value(); })) drained.get_future().wait();
         const int peer_queries = node.calls.getNodesStats.load();
         const int ban_queries = node.calls.getBanned.load();
         peers.startAutoRefresh();
