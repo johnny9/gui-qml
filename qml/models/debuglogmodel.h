@@ -70,6 +70,26 @@ public:
     //! in-app viewer. The debug.log file itself is never modified.
     static constexpr qsizetype kMaxLogLineBytes = 1024 * 1024;
 
+    struct LogLine {
+        QString message;
+        QString timestamp;
+        qint64  source_offset{-1}; // byte offset in debug.log (stable across appends)
+        int chunk{0};
+        bool is_error{false};
+        bool is_warning{false};
+
+        bool operator==(const LogLine& o) const
+        {
+            return source_offset == o.source_offset && chunk == o.chunk
+                && message == o.message
+                && timestamp == o.timestamp
+                && is_error == o.is_error
+                && is_warning == o.is_warning;
+        }
+    };
+    using Snapshot = std::shared_ptr<const QList<LogLine>>;
+    Snapshot snapshot() const;
+
     //! log_path is the file the node writes to. Pass log_to_file = false when
     //! the node writes no log file (-nodebuglogfile): the model then reads
     //! nothing, since any file at log_path is left over from an earlier run.
@@ -151,24 +171,6 @@ Q_SIGNALS:
     void newLinesAdded(int count);
 
 private:
-    struct LogLine {
-        QString message;
-        QString timestamp;
-        qint64  source_offset{-1}; // byte offset in debug.log (stable across appends)
-        int chunk{0};
-        bool is_error{false};
-        bool is_warning{false};
-
-        bool operator==(const LogLine& o) const
-        {
-            return source_offset == o.source_offset && chunk == o.chunk
-                && message == o.message
-                && timestamp == o.timestamp
-                && is_error == o.is_error
-                && is_warning == o.is_warning;
-        }
-    };
-
     //! Result of a file read performed off the GUI thread. The worker must
     //! not touch any QObject state on the model — everything it discovers
     //! (including open errors) is returned here for the main thread to apply.
@@ -269,8 +271,7 @@ private:
     std::shared_ptr<SharedState> m_shared;
     std::shared_ptr<DrainState> m_drain_state;
     std::shared_ptr<Update> m_update;
-    QTimer m_apply_timer;
-    int m_apply_stage{0}, m_apply_position{0};
+    Snapshot m_snapshot;
     bool m_update_pending{false}, m_force_reset_pending{false}, m_waiting_cleanup{false};
     bool m_drained{false};
     bool m_shutdown_started{false};

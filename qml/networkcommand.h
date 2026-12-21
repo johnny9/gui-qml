@@ -5,7 +5,6 @@
 #define BITCOIN_QML_NETWORKCOMMAND_H
 
 #include <qml/uiservices.h>
-#include <qml/snapshotquery.h>
 
 #include <cstdint>
 #include <functional>

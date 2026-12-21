@@ -45,7 +45,6 @@ struct BlockClockDial::Frame {
 };
 struct BlockClockDial::Native {
     std::atomic_bool closed{false};
-    execution::AtomicSharedPtr<const Input> input;
     blockclock::Snapshot original, normalized;
 };
 namespace {
@@ -208,7 +207,7 @@ QImage RenderOverlay(const Input& input, const QList<qreal>& fractions)
 
 void BlockClockDial::initializeNative()
 {
-    m_native = m_status_post
+    m_native = m_render_task
         ? execution::DeleteOffGui<Native>(m_off_gui_delete, [] { return std::make_unique<Native>(); })
         : nullptr;
     if (!m_native) m_render_error = tr("Block clock background rendering is unavailable.");
@@ -218,8 +217,8 @@ void BlockClockDial::close()
     if (std::exchange(m_closed, true)) return;
     m_animation_timer.stop(); m_delay_timer.stop();
     if (m_native) m_native->closed.store(true);
-    if (m_query) m_query->close();
-    m_query.reset(); m_input.reset(); m_frame.reset(); m_source.reset(); m_native.reset(); m_render_pending = false;
+    if (m_render_task) m_render_task->close();
+    m_input.reset(); m_frame.reset(); m_source.reset(); m_native.reset(); m_render_pending = false;
 }
 void BlockClockDial::setServices(UiServices* services)
 {
@@ -229,8 +228,10 @@ void BlockClockDial::setServices(UiServices* services)
     Q_EMIT servicesChanged();
     if (services->isClosed()) { close(); return; }
     m_post = guithread::ReliablePost(services->callbacks().post);
-    m_status_post = services->statusPost();
     m_off_gui_delete = services->offGuiDelete();
+    if (auto utility = services->callbacks().utility) {
+        m_render_task = std::make_unique<execution::AsyncTask>(std::move(utility), std::function<void()>{}, m_post);
+    }
     initializeNative();
     if (m_component_complete) { notifyRenderState(); requestRepaint(); }
 }
@@ -271,13 +272,14 @@ void BlockClockDial::requestFrame()
         m_input->bounds != input.bounds || m_input->pen != input.pen || m_input->current != input.current ||
         m_input->colors_ready != input.colors_ready || m_input->colors != input.colors) ++m_content_epoch;
     input.epoch = m_content_epoch; input.revision = ++m_render_revision;
-    m_input = std::make_shared<const Input>(std::move(input)); m_native->input.store(m_input);
-    if (!m_query) {
-        const QPointer<BlockClockDial> observer{this};
-        m_query = std::make_shared<execution::SnapshotQuery<std::shared_ptr<const Frame>>>([state = m_native, off_gui_delete = m_off_gui_delete] {
-                if (state->closed.load()) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
-                const auto input = state->input.load();
-                if (!input) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
+    m_input = std::make_shared<const Input>(std::move(input));
+    m_render_pending = true; if (!m_capture_rejected) m_render_error.clear();
+    // Hidden UI keeps only the latest immutable input. Standalone
+    // render tests have no completed QML component and still prepare offscreen.
+    if (!m_component_complete || displayActive()) {
+        const auto accepted = m_render_task && m_render_task->replace(
+            [state = m_native, input = m_input, off_gui_delete = m_off_gui_delete] {
+                if (state->closed.load() || !input) throw execution::NotStarted{execution::NotStarted::Cause::Cancelled};
                 try {
                     ValidateRenderInput(*input);
                     auto source = input->source;
@@ -312,26 +314,31 @@ void BlockClockDial::requestFrame()
                     auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::InvalidInput;
                     failed->revision = input->revision; failed->epoch = input->epoch; return std::shared_ptr<const Frame>{std::move(failed)};
                 } catch (...) {
-                    auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::Render; failed->revision = input->revision; failed->epoch = input->epoch;
+                    auto failed = std::make_shared<Frame>(); failed->failure = Frame::Failure::Render;
+                    failed->revision = input->revision; failed->epoch = input->epoch;
                     return std::shared_ptr<const Frame>{std::move(failed)};
                 }
-            }, [observer, post = m_post] { post([observer] { if (observer) observer->publishFrame(); }); }, m_status_post);
+            },
+            [this](std::shared_ptr<const Frame> frame) { publishFrame(std::move(frame)); },
+            [this](std::exception_ptr) { publishFrameFailed(); });
+        if (!accepted) {
+            m_render_pending = false;
+            m_render_error = tr("Block clock rendering could not complete. Retry after background work finishes.");
+        }
     }
-    m_render_pending = true; if (!m_capture_rejected) m_render_error.clear();
-    // Hidden UI keeps only the latest immutable input. Standalone
-    // render tests have no completed QML component and still prepare offscreen.
-    if (!m_component_complete || displayActive()) { m_query->discardReadFailure(); m_query->request(); }
     notifyRenderState();
 }
-void BlockClockDial::publishFrame()
+void BlockClockDial::publishFrameFailed()
 {
-    if (m_closed || !m_query) return;
-    const auto result = m_query->take(); if (!result) return;
-    if (!result->snapshot || !*result->snapshot) {
-        m_render_pending = false; m_render_error = tr("Block clock rendering could not complete. Retry after background work finishes.");
-        Q_EMIT renderStateChanged(); return;
-    }
-    const auto frame = *result->snapshot;
+    if (m_closed) return;
+    m_render_pending = false;
+    m_render_error = tr("Block clock rendering could not complete. Retry after background work finishes.");
+    Q_EMIT renderStateChanged();
+}
+void BlockClockDial::publishFrame(std::shared_ptr<const Frame> frame)
+{
+    if (m_closed) return;
+    if (!frame) { publishFrameFailed(); return; }
     if (frame->epoch != m_content_epoch || frame->revision < m_displayed_revision) return;
     if (frame->failure != Frame::Failure::None && frame->revision != m_render_revision) return;
     if (frame->failure != Frame::Failure::None) {
@@ -343,8 +350,8 @@ void BlockClockDial::publishFrame()
                 : tr("The block clock image could not be rendered. Retry after background work finishes.");
         Q_EMIT renderStateChanged(); return;
     }
-    m_frame = frame; m_displayed_revision = frame->revision;
-    m_render_pending = frame->revision != m_render_revision; if (!m_capture_rejected) m_render_error.clear();
+    m_frame = std::move(frame); m_displayed_revision = m_frame->revision;
+    m_render_pending = m_frame->revision != m_render_revision; if (!m_capture_rejected) m_render_error.clear();
     if (displayActive()) update();
     Q_EMIT renderStateChanged();
 }

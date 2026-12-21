@@ -7,11 +7,14 @@
 
 #include <qml/guithread.h>
 #include <qml/preferenceswatch.h>
-#include <qml/snapshotquery.h>
 
 #include <QObject>
 
+#include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <utility>
 
 namespace execution { class Executor; class WorkerQueue; }
@@ -84,7 +87,13 @@ private:
     std::shared_ptr<execution::WorkerQueue> m_utility;
     const bool m_owns_utility{true};
     struct Result { Values values; preferences::WatchPaths watch; };
-    struct Pending { bool load; std::shared_ptr<execution::AsyncCommand<Result>> command; };
+    struct OutcomeCell {
+        std::mutex mutex;
+        std::optional<Result> value;
+        bool failed{false};
+        bool ready{false};
+    };
+    struct Pending { bool load{false}; std::shared_ptr<OutcomeCell> cell; };
     std::map<quint64, Pending> m_operations;
     quint64 m_next_id{0}, m_state_id{0};
     QString m_error;

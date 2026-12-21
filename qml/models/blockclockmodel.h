@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 #define BITCOIN_QML_MODELS_BLOCKCLOCKMODEL_H
 
+#include <qml/asynctask.h>
 #include <qml/blockclocksnapshot.h>
 #include <qml/guithread.h>
 #include <qml/uiservices.h>
@@ -88,18 +89,18 @@ Q_SIGNALS:
 private:
     struct Native;
     void scheduleNextClockUpdate(const QDateTime& current_time);
-    void publishHistory();
+    void publishHistory(blockclock::Snapshot frame);
+    void publishHistoryFailed();
     qreal fractionForTimestamp(qint64 timestamp) const;
     guithread::Post m_post;
-    execution::SnapshotQuery<blockclock::Snapshot>::Post m_status_post;
     execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<Native> m_native;
-    std::shared_ptr<execution::SnapshotQuery<blockclock::Snapshot>> m_query;
+    std::unique_ptr<execution::AsyncTask> m_query_task;
     blockclock::Snapshot m_snapshot;
     CurrentTimeProvider m_current_time_provider;
     QTimer m_clock_timer;
     qint64 m_period_start{0};
-    quint64 m_revision{0};
+    quint64 m_revision{0}, m_interest{0};
     qreal m_current_time_fraction{0.0};
     bool m_stopped{false}, m_pending{false};
     QString m_error;

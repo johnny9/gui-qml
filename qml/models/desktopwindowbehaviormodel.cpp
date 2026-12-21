@@ -57,7 +57,10 @@ void DesktopWindowBehaviorModel::retryPersistence()
     // Recover bounded cached outcomes first; successful writes are never replayed.
     std::array<std::pair<quint64, bool>, 128> ready{};
     size_t count{0};
-    for (const auto& [id, operation] : m_operations) if (operation.command->result()) ready[count++] = {id, operation.load};
+    for (const auto& [id, operation] : m_operations) {
+        std::lock_guard lock{operation.cell->mutex};
+        if (operation.cell->ready) ready[count++] = {id, operation.load};
+    }
     const QPointer<DesktopWindowBehaviorModel> guard{this};
     for (size_t i = 0; i < count; ++i) {
         publish(ready[i].first, ready[i].second);
@@ -95,32 +98,29 @@ bool DesktopWindowBehaviorModel::submit(Values values, bool load, unsigned field
         Q_EMIT settingsStateChanged(); return false;
     }
     const QPointer<DesktopWindowBehaviorModel> observer{this};
-    auto operation = std::make_shared<execution::AsyncCommand<Result>>(
-        [post = m_post, observer, id, load] {
+    auto cell = std::make_shared<OutcomeCell>();
+    const bool started = m_utility->post([cell, store = m_store, values, load, fields, post = m_post, observer, id] {
+        try {
+            const auto watch = store.watch_paths();
+            Values actual;
+            if (load) actual = store.read();
+            else if (store.write_fields) actual = store.write_fields(values, fields);
+            else { store.write(values); actual = values; }
+            { std::lock_guard lock{cell->mutex}; cell->value = Result{actual, watch}; cell->ready = true; }
+        } catch (...) {
+            { std::lock_guard lock{cell->mutex}; cell->failed = true; cell->ready = true; }
+        }
+        try {
             post([observer, id, load] { if (observer && !observer->m_stopping) observer->publish(id, load); });
-        });
-    auto work = [store = m_store, values, load, fields] {
-        const auto watch = store.watch_paths();
-        Values actual;
-        if (load) actual = store.read();
-        else if (store.write_fields) actual = store.write_fields(values, fields);
-        else { store.write(values); actual = values; }
-        return Result{actual, watch};
-    };
-    const auto started = operation->startWith([&](auto done, auto failed) {
-        auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-        const bool accepted = m_utility->post([packet = std::move(packet)] {
-            packet->execute();
-            packet->deliver();
-        });
-        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        } catch (...) {
+        }
     });
     if (!started) {
         m_error = tr("Desktop preferences could not be saved. Try again.");
         Q_EMIT settingsStateChanged();
         return false;
     }
-    m_operations.emplace(id, Pending{load, std::move(operation)});
+    m_operations.emplace(id, Pending{load, std::move(cell)});
     m_error.clear();
     const QPointer<DesktopWindowBehaviorModel> guard{this};
     if (!load) apply(values);
@@ -131,17 +131,23 @@ void DesktopWindowBehaviorModel::publish(quint64 id, bool load)
 {
     const auto found = m_operations.find(id);
     if (found == m_operations.end()) return;
-    const auto result = found->second.command->result();
-    if (!result) return;
+    std::optional<Result> value;
+    bool failed{false};
+    {
+        std::lock_guard lock{found->second.cell->mutex};
+        if (!found->second.cell->ready) return;
+        value = found->second.cell->value;
+        failed = found->second.cell->failed;
+    }
     m_operations.erase(found);
     const QPointer<DesktopWindowBehaviorModel> guard{this};
     if (id == m_state_id) {
-        if (result->error || !result->value) m_error = load ? tr("Desktop preferences could not be read.") : tr("Desktop preferences could not be saved.");
+        if (failed || !value) m_error = load ? tr("Desktop preferences could not be read.") : tr("Desktop preferences could not be saved.");
         else {
             m_error.clear();
-            m_watch.update(result->value->watch);
+            m_watch.update(value->watch);
             if (load) m_ready = true;
-            apply(m_desktop_platform ? result->value->values : Values{false, false, false});
+            apply(m_desktop_platform ? value->values : Values{false, false, false});
         }
     }
     if (guard) Q_EMIT settingsStateChanged();

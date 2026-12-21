@@ -8,7 +8,6 @@
 #include <qml/localeformat.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/outcomequeue.h>
 
 #include <common/args.h>
 #include <common/system.h>
@@ -184,15 +183,11 @@ struct NodeModel::StatusQueues {
         : owns_core(!shared_node),
           core(shared_node ? std::move(shared_node)
                            : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
-          priority(executor.makeQueue(execution::Queue::Priority)),
-          outcomes(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
-          outcome_delivery(std::make_shared<execution::OutcomeQueue>(outcomes)) {}
+          priority(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Priority))) {}
 
     const bool owns_core{true};
     std::shared_ptr<execution::WorkerQueue> core;
-    execution::WorkerQueue priority;
-    const std::shared_ptr<execution::WorkerQueue> outcomes;
-    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
+    std::shared_ptr<execution::WorkerQueue> priority;
 };
 
 NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services services)
@@ -217,6 +212,10 @@ NodeModel::NodeModel(interfaces::Node& node, bool backend_ready, Services servic
     if (!m_services.network_cleanup) m_services.network_cleanup = m_services.diagnostics->offGuiDelete();
     auto& executor = *m_services.status_executor;
     m_watchers = std::make_shared<StatusQueues>(executor, m_services.node_queue);
+    const auto reliable_post = guithread::ReliablePost(post);
+    m_status_task = std::make_unique<execution::AsyncTask>(m_watchers->core, std::function<void()>{}, reliable_post);
+    m_mempool_task = std::make_unique<execution::AsyncTask>(m_watchers->core, std::function<void()>{}, reliable_post);
+    m_shutdown_task = std::make_unique<execution::AsyncTask>(m_watchers->priority, std::function<void()>{}, reliable_post);
     m_notifications->post = post;
     m_peer_actions = new PeerCommandModel(node, post, [this] {
         return networkBackendAvailable();
@@ -284,8 +283,8 @@ void NodeModel::close()
     // A native question can hold the Node worker needed by an accepted
     // settings write. Release the waiting producer before pre-interrupt drain.
     if (m_prompt_service) m_prompt_service->close();
-    if(m_status_query)m_status_query->close();
-    if(m_mempool_query)m_mempool_query->close();
+    if (m_status_task) m_status_task->close();
+    if (m_mempool_task) m_mempool_task->close();
     Q_EMIT networkBackendAvailabilityChanged();if(!observer)return;
     setNodeReady(false);if(!observer)return;
     if (m_startup_diagnostics) m_startup_diagnostics->close();
@@ -308,9 +307,9 @@ void NodeModel::beginShutdown()
     // Detach the notification receiver and arrange cleanup before a signal can
     // destroy the model. A queued registration may still own its handlers.
     detachNotifications();
-    if (m_status_query) m_status_query->close();
-    if (m_mempool_query) m_mempool_query->close();
-    if (m_shutdown_query) m_shutdown_query->close();
+    if (m_status_task) m_status_task->close();
+    if (m_mempool_task) m_mempool_task->close();
+    if (m_shutdown_task) m_shutdown_task->close();
     closeWatchers();
     if(m_network_model){
         if(m_destroying)m_network_model->dispose();
@@ -346,9 +345,13 @@ void NodeModel::finishDrain()
 std::function<execution::SubmitResult(std::shared_ptr<execution::Task>)> NodeModel::postNative(execution::Queue queue_kind) const
 {
     if (queue_kind != execution::Queue::Node && queue_kind != execution::Queue::Priority) return {};
-    auto* worker = queue_kind == execution::Queue::Priority ? &m_watchers->priority : m_watchers->core.get();
-    return [worker, queues = m_watchers](std::shared_ptr<execution::Task> packet) {
-        return queues->outcome_delivery->post(*worker, std::move(packet));
+    auto worker = queue_kind == execution::Queue::Priority ? m_watchers->priority : m_watchers->core;
+    return [worker = std::move(worker)](std::shared_ptr<execution::Task> packet) {
+        const bool accepted = worker->post([packet = std::move(packet)] {
+            packet->execute();
+            packet->deliver();
+        });
+        return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
     };
 }
 
@@ -362,20 +365,15 @@ void NodeModel::closeWatchers()
             observer->finishDrain();
         });
     };
-    const auto workers = {m_watchers->core.get(), &queues->priority};
-    const auto close_outcomes = [queues, subscriptions = std::move(m_subscriptions), remaining = std::make_shared<std::atomic_size_t>(workers.size()), done] {
-        // Accepted Core work can still hand off its result to Utility. Core has
-        // also stopped using the handler collection by the time Utility drains.
+    const auto finish = [subscriptions = std::move(m_subscriptions), remaining = std::make_shared<std::atomic_size_t>(2), done] {
         if (remaining->fetch_sub(1) != 1) return;
-        queues->outcome_delivery->close([subscriptions, done] {
-            subscriptions->disconnect();
-            done();
-        });
+        subscriptions->disconnect();
+        done();
     };
     if (queues->owns_core) queues->core->close();
-    queues->priority.close();
-    queues->core->whenDrained(close_outcomes);
-    queues->priority.whenDrained(close_outcomes);
+    queues->priority->close();
+    queues->core->whenDrained(finish);
+    queues->priority->whenDrained(finish);
 }
 
 void NodeModel::detachNotifications()
@@ -515,58 +513,56 @@ QString NodeModel::statusError() const
 
 void NodeModel::refreshStatus()
 {
-    if (!m_backend_queries_ready || m_closed || m_shutdown_requested || m_workers_stopping) return;
-    if (!m_status_query) {
-        const QPointer<NodeModel> observer{this};
-        m_status_query = std::make_shared<execution::SnapshotQuery<StatusSnapshot>>([node = &m_node, state = m_notifications] {
-                StatusSnapshot result;
-                bool ready, presync;
-                {
-                    std::lock_guard lock{state->mutex}; ready = state->ready; presync = state->header_presync;
-                    result.generation = state->status_generation; result.network_generation = state->network_generation;
-                    result.tip_generation = state->tip_generation;
+    if (!m_backend_queries_ready || m_closed || m_shutdown_requested || m_workers_stopping || !m_status_task) return;
+    const bool accepted = m_status_task->refresh(
+        [node = &m_node, state = m_notifications] {
+            StatusSnapshot result;
+            bool ready, presync;
+            {
+                std::lock_guard lock{state->mutex}; ready = state->ready; presync = state->header_presync;
+                result.generation = state->status_generation; result.network_generation = state->network_generation;
+                result.tip_generation = state->tip_generation;
+            }
+            result.inbound = node->getNodeCount(ConnectionDirection::In);
+            result.outbound = node->getNodeCount(ConnectionDirection::Out);
+            const auto warning_text = QString::fromStdString(node->getWarnings().translated);
+            result.warnings = warning_text.left(32768);
+            if (result.warnings.size() < warning_text.size()) result.warnings += QStringLiteral(" ") + QObject::tr("[additional warning text omitted]");
+            result.warning_list = SplitWarnings(result.warnings);
+            result.network_active = ready ? std::optional<bool>{node->getNetworkActive()} : std::nullopt;
+            result.mempool_available = !gArgs.GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY);
+            result.data_dir = QString::fromStdString(fs::PathToString(gArgs.GetDataDirNet()));
+            result.blocks_dir = QString::fromStdString(fs::PathToString(gArgs.GetBlocksDirPath()));
+            result.network = QString::fromStdString(Params().GetChainTypeString());
+            result.startup_time = QLocale{}.toString(QDateTime::currentDateTime().addSecs(-TicksSeconds(GetUptime())), QLocale::ShortFormat);
+            result.user_agent = QString::fromStdString(strSubVersion);
+            if (ready) {
+                result.chain_known = node->getHeaderTip(result.header_height, result.header_time) && !presync;
+                result.block_height = node->getNumBlocks(); result.block_time = node->getLastBlockTime();
+                for (const auto& [addr, info] : node->getNetLocalAddresses()) {
+                    if (!result.local_addresses.isEmpty()) result.local_addresses += QStringLiteral(", ");
+                    result.local_addresses += QString::fromStdString(addr.ToStringAddr());
+                    if (!addr.IsI2P()) result.local_addresses += QStringLiteral(":") + QString::number(info.nPort);
+                    if (result.local_addresses.size() > 16384) { result.local_addresses = result.local_addresses.left(16384) + QStringLiteral(" ") + QObject::tr("[additional addresses omitted]"); break; }
                 }
-                result.inbound = node->getNodeCount(ConnectionDirection::In);
-                result.outbound = node->getNodeCount(ConnectionDirection::Out);
-                const auto warning_text = QString::fromStdString(node->getWarnings().translated);
-                result.warnings = warning_text.left(32768);
-                if (result.warnings.size() < warning_text.size()) result.warnings += QStringLiteral(" ") + QObject::tr("[additional warning text omitted]");
-                result.warning_list = SplitWarnings(result.warnings);
-                result.network_active = ready ? std::optional<bool>{node->getNetworkActive()} : std::nullopt;
-                result.mempool_available = !gArgs.GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY);
-                result.data_dir = QString::fromStdString(fs::PathToString(gArgs.GetDataDirNet()));
-                result.blocks_dir = QString::fromStdString(fs::PathToString(gArgs.GetBlocksDirPath()));
-                result.network = QString::fromStdString(Params().GetChainTypeString());
-                result.startup_time = QLocale{}.toString(QDateTime::currentDateTime().addSecs(-TicksSeconds(GetUptime())), QLocale::ShortFormat);
-                result.user_agent = QString::fromStdString(strSubVersion);
-                if (ready) {
-                    result.chain_known = node->getHeaderTip(result.header_height, result.header_time) && !presync;
-                    result.block_height = node->getNumBlocks(); result.block_time = node->getLastBlockTime();
-                    for (const auto& [addr, info] : node->getNetLocalAddresses()) {
-                        if (!result.local_addresses.isEmpty()) result.local_addresses += QStringLiteral(", ");
-                        result.local_addresses += QString::fromStdString(addr.ToStringAddr());
-                        if (!addr.IsI2P()) result.local_addresses += QStringLiteral(":") + QString::number(info.nPort);
-                        if (result.local_addresses.size() > 16384) { result.local_addresses = result.local_addresses.left(16384) + QStringLiteral(" ") + QObject::tr("[additional addresses omitted]"); break; }
-                    }
-                }
-                return result;
-            }, [observer, post = m_services.post] { post([observer] { if (observer) observer->publishStatus(); }); },
-            postNative(execution::Queue::Node));
-    }
-    m_status_query->request();
+            }
+            return result;
+        },
+        [this](StatusSnapshot snapshot) { publishStatus(std::move(snapshot), false); },
+        [this](std::exception_ptr) { publishStatus(std::nullopt, true); });
+    if (!accepted) publishStatus(std::nullopt, true);
 }
 
-void NodeModel::publishStatus()
+void NodeModel::publishStatus(std::optional<StatusSnapshot> snapshot_opt, bool failed)
 {
     const QPointer<NodeModel> observer{this};
     const auto current = [&] { return observer && !observer->m_workers_stopping && !observer->m_shutdown_requested && !observer->m_closed; };
-    const auto result = m_status_query->take();
-    if (!current() || !result) return;
-    const auto error = result->error ? tr("Node information could not be refreshed.") : QString{};
+    if (!current()) return;
+    const auto error = failed ? tr("Node information could not be refreshed.") : QString{};
     if (m_status_error != error) { m_status_error = error; Q_EMIT statusErrorChanged(); }
     if (!current()) return;
-    if (!result->snapshot) return; // A failed read preserves the previous details.
-    const auto& snapshot = *result->snapshot;
+    if (!snapshot_opt) return; // A failed read preserves the previous details.
+    const auto& snapshot = *snapshot_opt;
     bool network_current, chain_current;
     std::optional<int> total;
     {
@@ -709,7 +705,7 @@ void NodeModel::schedulePoll(Poll poll)
                 observer->refreshMempoolInfo(); observer->refreshStatus();
             } else {
                 if (!observer->m_shutdown_polling || observer->m_fatal_exception) return;
-                observer->m_shutdown_query->request();
+                observer->requestShutdownStatus();
             }
             observer->schedulePoll(poll);
         });
@@ -717,22 +713,22 @@ void NodeModel::schedulePoll(Poll poll)
 
 void NodeModel::requestMempoolInfoRefresh()
 {
-    if (!m_mempool_query) {
-        const QPointer<NodeModel> observer{this};
-        m_mempool_query = std::make_shared<execution::SnapshotQuery<MempoolInfo>>([node = &m_node] { return MempoolInfo{int(node->getMempoolSize()), node->getMempoolDynamicUsage() / 1'000'000.0, node->getMempoolMaxUsage() / 1'000'000.0}; },
-            [observer, post = m_services.post] { post([observer] { if (observer) observer->publishMempoolInfo(); }); },
-            postNative(execution::Queue::Node));
-    }
-    m_mempool_query->request();
+    if (!m_mempool_task) return;
+    const bool accepted = m_mempool_task->refresh(
+        [node = &m_node] {
+            return MempoolInfo{int(node->getMempoolSize()), node->getMempoolDynamicUsage() / 1'000'000.0, node->getMempoolMaxUsage() / 1'000'000.0};
+        },
+        [this](MempoolInfo info) { publishMempoolInfo(std::move(info), false); },
+        [this](std::exception_ptr) { publishMempoolInfo(std::nullopt, true); });
+    if (!accepted) publishMempoolInfo(std::nullopt, true);
 }
 
-void NodeModel::publishMempoolInfo()
+void NodeModel::publishMempoolInfo(std::optional<MempoolInfo> info, bool failed)
 {
-    const auto result = m_mempool_query->take();
-    if (!result || m_workers_stopping || m_shutdown_requested) return;
-    const auto error = result->error ? tr("Mempool information could not be refreshed.") : QString{};
+    if (m_workers_stopping || m_shutdown_requested) return;
+    const auto error = failed ? tr("Mempool information could not be refreshed.") : QString{};
     if (m_mempool_error != error) { m_mempool_error = error; Q_EMIT statusErrorChanged(); }
-    if (result->snapshot) applyMempoolInfo(*result->snapshot);
+    if (info) applyMempoolInfo(*info);
 }
 
 void NodeModel::applyMempoolInfo(const MempoolInfo& info)
@@ -952,8 +948,8 @@ void NodeModel::requestShutdown()
     m_shutdown_requested = true;
     Q_EMIT shutdownRequestedChanged();
     if (!observer) return;
-    if(m_status_query)m_status_query->close();
-    if(m_mempool_query)m_mempool_query->close();
+    if (m_status_task) m_status_task->close();
+    if (m_mempool_task) m_mempool_task->close();
     m_ready_initialization.reset();
     setNodeReady(false);
     if (!observer) return;
@@ -1121,13 +1117,17 @@ void NodeModel::handleRunawayException(const QString& message)
 void NodeModel::startShutdownPolling()
 {
     if (m_fatal_exception || m_shutdown_requested || m_workers_stopping || m_shutdown_polling) return;
-    if (!m_shutdown_query) {
-        const QPointer<NodeModel> observer{this};
-        m_shutdown_query = std::make_shared<execution::SnapshotQuery<ShutdownSnapshot>>([node = &m_node] { return ShutdownSnapshot{node->shutdownRequested()}; },
-            [observer, post = m_services.post] { post([observer] { if (observer) observer->publishShutdownStatus(); }); },
-            postNative(execution::Queue::Priority));
-    }
     m_shutdown_polling = true; schedulePoll(Poll::Shutdown);
+}
+
+void NodeModel::requestShutdownStatus()
+{
+    if (!m_shutdown_task || m_workers_stopping || m_shutdown_requested) return;
+    const bool accepted = m_shutdown_task->refresh(
+        [node = &m_node] { return ShutdownSnapshot{node->shutdownRequested()}; },
+        [this](ShutdownSnapshot snapshot) { publishShutdownStatus(snapshot, false); },
+        [this](std::exception_ptr) { publishShutdownStatus(std::nullopt, true); });
+    if (!accepted) publishShutdownStatus(std::nullopt, true);
 }
 
 void NodeModel::stopShutdownPolling()
@@ -1136,13 +1136,12 @@ void NodeModel::stopShutdownPolling()
     if (m_services.cancel) m_services.cancel(Poll::Shutdown);
 }
 
-void NodeModel::publishShutdownStatus()
+void NodeModel::publishShutdownStatus(std::optional<ShutdownSnapshot> snapshot, bool failed)
 {
-    const auto result = m_shutdown_query->take();
-    if (!result || m_workers_stopping || m_shutdown_requested) return;
-    const auto error = result->error ? tr("The node shutdown state could not be checked.") : QString{};
+    if (m_workers_stopping || m_shutdown_requested) return;
+    const auto error = failed ? tr("The node shutdown state could not be checked.") : QString{};
     if (m_shutdown_error != error) { m_shutdown_error = error; Q_EMIT statusErrorChanged(); }
-    if (result->snapshot && result->snapshot->requested && !m_fatal_exception) requestShutdown();
+    if (snapshot && snapshot->requested && !m_fatal_exception) requestShutdown();
 }
 
 void NodeModel::initializeSubscriptions()
@@ -1192,10 +1191,15 @@ void NodeModel::initializeSubscriptions()
             std::lock_guard lock{state->mutex}; state->bans = true; state->schedule();
         }));
     };
-    const auto registered = [done] { done(true); };
-    const auto failed = [done](std::exception_ptr) { done(false, QObject::tr("Node notification handlers could not be installed.")); };
-    const auto post = postNative(execution::Queue::Node);
-    if (!post(execution::MakeTask(register_handlers, registered, failed))) {
+    const bool accepted = m_watchers->core->post([register_handlers, done] {
+        try {
+            register_handlers();
+            done(true);
+        } catch (...) {
+            done(false, QObject::tr("Node notification handlers could not be installed."));
+        }
+    });
+    if (!accepted) {
         done(false, tr("Node notifications could not be set up."));
     }
 }

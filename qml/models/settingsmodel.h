@@ -18,10 +18,10 @@
 
 #include <qml/core_settings.h>
 #include <qml/effectivesettings.h>
+#include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/models/settings_keys.h>
-#include <qml/outcomequeue.h>
 #include <qml/preferenceswatch.h>
 
 #include <QFont>
@@ -306,7 +306,6 @@ private:
     const execution::Queue m_queue;
     const bool m_owns_core_queue{true};
     std::shared_ptr<execution::WorkerQueue> m_core;
-    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     bool m_queues_closing{false};
     preferences::Watch m_preference_watch{[this] { refreshDisplaySettings(); }};
 

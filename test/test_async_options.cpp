@@ -382,7 +382,6 @@ private Q_SLOTS:
         }
         if (earlier != 2) {
             QVERIFY(transport.step(execution::Queue::Node));
-            QVERIFY(transport.step(execution::Queue::Utility));
         }
         QVERIFY(!gui.empty());
         QVERIFY(model.settingsPending());

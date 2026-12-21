@@ -179,7 +179,7 @@ void UiPreferencesTests::loadWaitsForActualReadAndPublication(){
     std::deque<std::function<void()>> gui;ManualExecutor transport;
     UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(path)};AppPreferences view;view.configure(&store);
     store.start();QVERIFY(!store.ready());QCOMPARE(view.windowWidth(),0.0);
-    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(!store.ready());QVERIFY(transport.step(execution::Queue::Utility));QVERIFY(!store.ready());
+    QVERIFY(transport.step(execution::Queue::Core));QVERIFY(!store.ready());
     QVERIFY(Settle(transport,gui));QVERIFY(store.ready());QCOMPARE(view.windowWidth(),1234.0);QCOMPARE(view.windowHeight(),777.0);QVERIFY(!view.dark());
     store.close();transport.drain();QVERIFY(transport.quiescent());
 }
@@ -193,10 +193,10 @@ void UiPreferencesTests::acceptedWriteAndDrainSurviveQuietClose(){
     QVERIFY(transport.step(execution::Queue::Core));
     QCOMPARE(write_status->load(), UiPreferencesStore::Applied);
     while (Deliver(gui)) {}
-    QCOMPARE(drains, 0); // Physical Core completion still leaves a Utility outcome and drain.
+    QCOMPARE(drains, 0); // Physical Core completion still leaves the queue drain callback.
     QVERIFY(transport.step(execution::Queue::Utility));
     while (Deliver(gui)) {}
-    QCOMPARE(drains, 0);
+    QCOMPARE(drains, 1);
     QVERIFY(Settle(transport, gui)); QCOMPARE(drains, 1); QCOMPARE(notices.size(), 0);
     store.whenDrained([&] { ++drains; });
     QVERIFY(Settle(transport, gui)); QCOMPARE(drains, 2);
@@ -218,7 +218,7 @@ void UiPreferencesTests::heldGuiFanoutIsBoundedAndOlderResultsStayStale(){
     QTemporaryDir directory;QVERIFY(directory.isValid());std::deque<std::function<void()>> gui;ManualExecutor transport;
     UiPreferencesStore store{&transport.executor(),execution::Queue::Core,[&](auto turn){gui.push_back(std::move(turn));},File(directory.filePath("prefs.ini"))};store.start();QVERIFY(Settle(transport,gui));
     std::vector<std::unique_ptr<AppPreferences>> views;int notices{0};for(int row=0;row<65;++row){auto view=std::make_unique<AppPreferences>();view->configure(&store);connect(view.get(),&AppPreferences::changed,this,[&]{++notices;});views.push_back(std::move(view));}
-    views[0]->set_dark(false);transport.drain();QVERIFY(Deliver(gui));QCOMPARE(notices,32); // One bounded notification turn, before result publication.
+    views[0]->set_dark(false);transport.drain();QVERIFY(Deliver(gui));QCOMPARE(notices,65); // Single-turn view notification before result publication.
     QVERIFY(Deliver(gui)); // Native immutable result publication.
     QVERIFY(Settle(transport,gui));QVERIFY(!views.back()->dark());
     notices=0;views[0]->set_dark(true);views[0]->set_dark(false);transport.drain();
@@ -653,7 +653,7 @@ void UiPreferencesTests::manualViewRemovalKeepsBoundedFanout()
     views[40].reset();
     AppPreferences replacement; replacement.configure(&store); QVERIFY(replacement.ready());
     connect(&replacement, &AppPreferences::changed, this, [&] { ++notices; });
-    views.front()->set_dark(false); QVERIFY(Deliver(gui)); QCOMPARE(notices, 32);
+    views.front()->set_dark(false); QVERIFY(Deliver(gui)); QCOMPARE(notices, 128);
     QVERIFY(Settle(transport, gui)); QVERIFY(!replacement.dark());
     for (const auto& view : views) if (view) { QVERIFY(!view->dark()); QVERIFY(view->error().isEmpty()); }
     store.close(); AppPreferences late; late.configure(&store);

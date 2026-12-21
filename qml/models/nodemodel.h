@@ -8,11 +8,11 @@
 #include <interfaces/handler.h>
 #include <interfaces/node.h>
 #include <clientversion.h>
+#include <qml/asynctask.h>
 #include <qml/models/syncprogresstracker.h>
 #include <qml/models/networkmodel.h>
 #include <qml/models/runtimepromptmodel.h>
 #include <qml/nodelifecycle.h>
-#include <qml/snapshotquery.h>
 #include <qml/models/peercommandmodel.h>
 
 #include <deque>
@@ -250,8 +250,8 @@ private:
     std::shared_ptr<Subscriptions> m_subscriptions;
     bool m_subscriptions_ready{false};
     bool m_initialization_dispatched{false};
-    std::shared_ptr<execution::SnapshotQuery<StatusSnapshot>> m_status_query;
-    std::shared_ptr<execution::SnapshotQuery<ShutdownSnapshot>> m_shutdown_query;
+    std::unique_ptr<execution::AsyncTask> m_status_task;
+    std::unique_ptr<execution::AsyncTask> m_shutdown_task;
     QString m_status_error, m_mempool_error, m_shutdown_error;
     bool m_closed{false};
     PeerCommandModel* m_peer_actions{nullptr};
@@ -272,21 +272,22 @@ private:
     bool m_seen_block_tip{false};
     bool m_seen_header_tip{false};
     qint64 m_block_tip_time{0};
-    void detachNotifications();
-    void publishNotifications();
-    void refreshStatus();
-    void publishStatus();
-    void publishMempoolInfo();
-    void publishShutdownStatus();
-    void initializeSubscriptions();
-    void schedulePoll(Poll poll);
-    void finishDrain();
-
     struct MempoolInfo {
         int transaction_count{0};
         double usage_mb{0.0};
         double max_usage_mb{0.0};
     };
+
+    void detachNotifications();
+    void publishNotifications();
+    void refreshStatus();
+    void publishStatus(std::optional<StatusSnapshot> snapshot, bool failed);
+    void publishMempoolInfo(std::optional<MempoolInfo> info, bool failed);
+    void publishShutdownStatus(std::optional<ShutdownSnapshot> snapshot, bool failed);
+    void requestShutdownStatus();
+    void initializeSubscriptions();
+    void schedulePoll(Poll poll);
+    void finishDrain();
 
     struct RuntimeDialogRequest {
         QString message;
@@ -305,7 +306,7 @@ private:
     int m_num_inbound_peers{0};
     int m_num_outbound_peers{0};
     static constexpr int m_max_num_outbound_peers{MAX_OUTBOUND_FULL_RELAY_CONNECTIONS + MAX_BLOCK_RELAY_ONLY_CONNECTIONS};
-    std::shared_ptr<execution::SnapshotQuery<MempoolInfo>> m_mempool_query;
+    std::unique_ptr<execution::AsyncTask> m_mempool_task;
     QString m_information_startup_time, m_information_user_agent;
     int m_mempool_transaction_count{0};
     double m_mempool_usage_mb{0.0};

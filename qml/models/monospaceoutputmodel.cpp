@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/monospaceoutputmodel.h>
+#include <qml/models/debuglogmodel.h>
+#include <qml/models/rpcconsolemodel.h>
 #include <qml/guithread.h>
 #include <qml/executor.h>
 
@@ -19,15 +21,36 @@
 #include <optional>
 
 namespace {
-constexpr int CAPTURE_ROWS{32};
-constexpr qsizetype CAPTURE_CHARS{16 * 1024};
 constexpr qsizetype SOURCE_ROW_CHARS{8192};
 constexpr qsizetype SOURCE_CHARS{4 * 1024 * 1024};
 constexpr qsizetype SNAPSHOT_BYTES{8 * 1024 * 1024};
 constexpr int OUTPUT_ROWS{50'000};
 constexpr int ROW_CHARS{1024};
-constexpr int SEARCH_ROWS{64};
 constexpr int SEARCH_MATCHES{10'000};
+
+QVariant DebugLogField(const DebugLogModel::LogLine& line, const QString& role)
+{
+    if (role == QLatin1String("message")) return line.message;
+    if (role == QLatin1String("timestamp")) return line.timestamp;
+    if (role == QLatin1String("isError")) return line.is_error;
+    if (role == QLatin1String("isWarning")) return line.is_warning;
+    return {};
+}
+
+QVariant RpcRowField(const RpcOutputListModel::Row& row, const QString& role)
+{
+    if (role == QLatin1String("content")) return row.contentHtml;
+    if (role == QLatin1String("timestamp")) return row.timestamp;
+    if (role == QLatin1String("category")) return row.category;
+    if (role == QLatin1String("continuation")) return row.continuation;
+    if (role == QLatin1String("commandId")) return QVariant::fromValue(row.command_id);
+    if (role == QLatin1String("generation")) return QVariant::fromValue(row.generation);
+    if (role == QLatin1String("walletContext")) return row.context.target == RpcCommandContext::Target::Wallet;
+    if (role == QLatin1String("walletName")) return row.context.wallet_name;
+    if (role == QLatin1String("command")) return row.command;
+    if (role == QLatin1String("redacted")) return row.redacted;
+    return {};
+}
 
 template <typename Work, typename Done, typename Failed>
 bool SubmitOutput(const UiServices::Callbacks& callbacks, Work work, Done done, Failed failed)
@@ -191,7 +214,6 @@ struct MonospaceOutputModel::Snapshot {
     struct Source { QString text, left, right; int category; bool continuation{false}; QVariant group; int source_row{-1}; };
     std::atomic_bool cancelled{false};
     quint64 generation{0}, source_revision{0}, base_version{0};
-    int next_row{-1}, first_row{0};
     qsizetype source_chars{0}, bytes{0};
     bool rich{false}, truncated{false};
     std::shared_ptr<const Rows> previous;
@@ -207,7 +229,6 @@ struct MonospaceOutputModel::Search {
     QString text;
     std::shared_ptr<const Rows> rows;
     std::shared_ptr<Matches> matches;
-    int row{0};
     bool reset{false}, limited{false};
 };
 
@@ -351,71 +372,108 @@ void MonospaceOutputModel::startCapture()
     snapshot->generation = ++m_generation; snapshot->source_revision = m_source_revision; snapshot->rich = m_rich;
     snapshot->base_version = m_rows_version;
     snapshot->previous = m_rows;
-    const int count = m_source ? m_source->rowCount() : 0;
-    snapshot->next_row = count - 1; snapshot->first_row = std::max(0, count - OUTPUT_ROWS);
-    snapshot->truncated = count > OUTPUT_ROWS;
-    m_snapshot = snapshot; m_busy = true; m_error.clear(); Q_EMIT changed();
-    captureNext(snapshot);
-}
 
-void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot)
-{
-    if (m_closed || !m_active || snapshot != m_snapshot || snapshot->cancelled) return;
-    if (snapshot->source_revision != m_source_revision) { refresh(); return; }
+    // O(1) immutable snapshot handoff for DebugLogModel and RpcOutputListModel;
+    // single-turn synchronous capture fallback for generic QAbstractItemModel sources.
+    DebugLogModel::Snapshot debug_snapshot;
+    std::shared_ptr<const RpcOutputListModel::Batch> rpc_snapshot;
     QVector<Snapshot::Source> input;
-    qsizetype captured{0};
-    const auto roles = m_source ? m_source->roleNames() : QHash<int, QByteArray>{};
-    const auto role = [&](const QString& name) { return name.isEmpty() ? -1 : roles.key(name.toUtf8(), -1); };
-    const int continuation_role = role(QStringLiteral("continuation"));
-    const int text_role = role(m_content_role), left_role = role(m_left_role), right_role = role(m_right_role), category_role = role(m_category_role), group_role = role(m_group_role);
-    for (int i = 0; m_source && i < CAPTURE_ROWS && captured < CAPTURE_CHARS && snapshot->next_row >= snapshot->first_row; ++i) {
-        const int source_row = snapshot->next_row--;
-        const auto index = m_source->index(source_row, 0);
-        const auto original = m_source->data(index, text_role).toString();
-        auto text = original.left(SOURCE_ROW_CHARS);
-        if (text.size() < original.size()) { text += tr("\n[Long output line omitted beyond viewer limit.]"); snapshot->truncated = true; }
-        if (captured + text.size() > CAPTURE_CHARS && !input.isEmpty()) { ++snapshot->next_row; break; }
-        if (snapshot->source_chars + text.size() > SOURCE_CHARS) { snapshot->truncated = true; snapshot->next_row = -1; break; }
-        captured += text.size(); snapshot->source_chars += text.size();
-        input.append({std::move(text), left_role < 0 ? QString{} : m_source->data(index, left_role).toString().left(128),
-            right_role < 0 ? QString{} : m_source->data(index, right_role).toString().left(128),
-            category_role < 0 ? -1 : m_source->data(index, category_role).toInt(),
-            continuation_role >= 0 && m_source->data(index, continuation_role).toBool(),
-            group_role < 0 ? QVariant{} : m_source->data(index, group_role), source_row});
+    const QString content_role = m_content_role, left_role = m_left_role, right_role = m_right_role,
+                  category_role = m_category_role, group_role = m_group_role;
+    const QString long_line_notice = tr("\n[Long output line omitted beyond viewer limit.]");
+
+    if (auto* log = qobject_cast<DebugLogModel*>(m_source.data())) {
+        debug_snapshot = log->snapshot();
+    } else if (auto* rpc = qobject_cast<RpcOutputListModel*>(m_source.data())) {
+        rpc_snapshot = rpc->snapshot();
     }
-    const bool final = snapshot->next_row < snapshot->first_row || !m_source;
-    const auto shared_state = m_shared;
-    const QPointer<MonospaceOutputModel> observer{this};
-    const auto accepted = SubmitOutput(m_services, [snapshot, input = std::move(input), final] {
-        if (snapshot->cancelled) return false;
-        for (const auto& source : input) {
-            // A request and its reply are separate entries; 0 or no value groups nothing.
-            if (const auto key = source.group.toString(); !key.isEmpty() && key != QLatin1String("0"))
-                snapshot->entry_keys.insert(source.source_row, QStringLiteral("%1:%2").arg(key).arg(source.category));
-            std::optional<QTextDocument> document; // Only rich text needs a document.
-            QString plain = source.text;
-            if (snapshot->rich) { document.emplace(); document->setHtml(source.text); plain = document->toPlainText(); }
-            QVector<Row> chunks;
-            int start{0};
-            do {
-                int end = std::min(start + ROW_CHARS, int(plain.size()));
-                const auto newline = plain.indexOf(QLatin1Char('\n'), start);
-                if (newline >= 0 && newline < end) end = newline;
-                if (end > start && end < plain.size() && plain[end - 1].isHighSurrogate() && plain[end].isLowSurrogate()) --end;
-                const auto text = plain.mid(start, end - start);
-                QString content = snapshot->rich ? FragmentHtml(*document, start, end) : text;
-                if (content.size() > SOURCE_ROW_CHARS) { content = text.toHtmlEscaped(); snapshot->truncated = true; }
-                const qsizetype bytes = sizeof(Row) + 2 * (content.size() + text.size() + source.left.size() + source.right.size());
-                if (snapshot->bytes + bytes > SNAPSHOT_BYTES || snapshot->rows.size() + chunks.size() >= OUTPUT_ROWS) { snapshot->truncated = true; break; }
-                snapshot->bytes += bytes;
-                chunks.append({std::move(content), text, start == 0 ? source.left : QString{}, start == 0 ? source.right : QString{}, source.category,
-                    start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n'), -1, -1, source.source_row, source.group});
-                start = end + (newline == end ? 1 : 0);
-                if (start == end && end == plain.size()) break;
-            } while (start <= plain.size());
-            for (auto it = chunks.crbegin(); it != chunks.crend(); ++it) snapshot->rows.append(*it);
+
+    if (!debug_snapshot && !rpc_snapshot && m_source) {
+        const int count = m_source->rowCount();
+        const int first_row = std::max(0, count - OUTPUT_ROWS);
+        snapshot->truncated = count > OUTPUT_ROWS;
+        const auto roles = m_source->roleNames();
+        const auto role_id = [&](const QString& name) { return name.isEmpty() ? -1 : roles.key(name.toUtf8(), -1); };
+        const int continuation_id = role_id(QStringLiteral("continuation"));
+        const int text_id = role_id(content_role), left_id = role_id(left_role), right_id = role_id(right_role),
+                  category_id = role_id(category_role), group_id = role_id(group_role);
+        for (int source_row = count - 1; source_row >= first_row; --source_row) {
+            const auto index = m_source->index(source_row, 0);
+            const auto original = m_source->data(index, text_id).toString();
+            auto text = original.left(SOURCE_ROW_CHARS);
+            if (text.size() < original.size()) { text += long_line_notice; snapshot->truncated = true; }
+            if (snapshot->source_chars + text.size() > SOURCE_CHARS) { snapshot->truncated = true; break; }
+            snapshot->source_chars += text.size();
+            input.append({std::move(text),
+                left_id < 0 ? QString{} : m_source->data(index, left_id).toString().left(128),
+                right_id < 0 ? QString{} : m_source->data(index, right_id).toString().left(128),
+                category_id < 0 ? -1 : m_source->data(index, category_id).toInt(),
+                continuation_id >= 0 && m_source->data(index, continuation_id).toBool(),
+                group_id < 0 ? QVariant{} : m_source->data(index, group_id), source_row});
         }
-        if (final) {
+    }
+
+    m_snapshot = snapshot; m_busy = true; m_error.clear(); Q_EMIT changed();
+
+    const auto shared_state = m_shared;
+    const auto accepted = SubmitOutput(m_services,
+        [snapshot, debug_snapshot = std::move(debug_snapshot), rpc_snapshot = std::move(rpc_snapshot),
+         input = std::move(input), content_role, left_role, right_role, category_role, group_role, long_line_notice]() mutable {
+            if (snapshot->cancelled) return false;
+            auto append_source = [&](const auto& field_of, int count) {
+                const int first_row = std::max(0, count - OUTPUT_ROWS);
+                if (count > OUTPUT_ROWS) snapshot->truncated = true;
+                for (int source_row = count - 1; source_row >= first_row; --source_row) {
+                    if (snapshot->cancelled) return;
+                    const auto original = field_of(source_row, content_role).toString();
+                    auto text = original.left(SOURCE_ROW_CHARS);
+                    if (text.size() < original.size()) { text += long_line_notice; snapshot->truncated = true; }
+                    if (snapshot->source_chars + text.size() > SOURCE_CHARS) { snapshot->truncated = true; break; }
+                    snapshot->source_chars += text.size();
+                    input.append({std::move(text),
+                        left_role.isEmpty() ? QString{} : field_of(source_row, left_role).toString().left(128),
+                        right_role.isEmpty() ? QString{} : field_of(source_row, right_role).toString().left(128),
+                        category_role.isEmpty() ? -1 : field_of(source_row, category_role).toInt(),
+                        field_of(source_row, QStringLiteral("continuation")).toBool(),
+                        group_role.isEmpty() ? QVariant{} : field_of(source_row, group_role), source_row});
+                }
+            };
+            if (debug_snapshot) {
+                append_source([&](int row, const QString& role) { return DebugLogField(debug_snapshot->at(row), role); },
+                              int(debug_snapshot->size()));
+            } else if (rpc_snapshot) {
+                append_source([&](int row, const QString& role) { return RpcRowField(rpc_snapshot->at(row), role); },
+                              int(rpc_snapshot->size()));
+            }
+            if (snapshot->cancelled) return false;
+            for (const auto& source : input) {
+                if (snapshot->cancelled) return false;
+                // A request and its reply are separate entries; 0 or no value groups nothing.
+                if (const auto key = source.group.toString(); !key.isEmpty() && key != QLatin1String("0"))
+                    snapshot->entry_keys.insert(source.source_row, QStringLiteral("%1:%2").arg(key).arg(source.category));
+                std::optional<QTextDocument> document; // Only rich text needs a document.
+                QString plain = source.text;
+                if (snapshot->rich) { document.emplace(); document->setHtml(source.text); plain = document->toPlainText(); }
+                QVector<Row> chunks;
+                int start{0};
+                do {
+                    int end = std::min(start + ROW_CHARS, int(plain.size()));
+                    const auto newline = plain.indexOf(QLatin1Char('\n'), start);
+                    if (newline >= 0 && newline < end) end = newline;
+                    if (end > start && end < plain.size() && plain[end - 1].isHighSurrogate() && plain[end].isLowSurrogate()) --end;
+                    const auto text = plain.mid(start, end - start);
+                    QString content = snapshot->rich ? FragmentHtml(*document, start, end) : text;
+                    if (content.size() > SOURCE_ROW_CHARS) { content = text.toHtmlEscaped(); snapshot->truncated = true; }
+                    const qsizetype bytes = sizeof(Row) + 2 * (content.size() + text.size() + source.left.size() + source.right.size());
+                    if (snapshot->bytes + bytes > SNAPSHOT_BYTES || snapshot->rows.size() + chunks.size() >= OUTPUT_ROWS) { snapshot->truncated = true; break; }
+                    snapshot->bytes += bytes;
+                    chunks.append({std::move(content), text, start == 0 ? source.left : QString{}, start == 0 ? source.right : QString{}, source.category,
+                        start == 0 ? source.continuation : plain[start - 1] != QLatin1Char('\n'), -1, -1, source.source_row, source.group});
+                    start = end + (newline == end ? 1 : 0);
+                    if (start == end && end == plain.size()) break;
+                } while (start <= plain.size());
+                for (auto it = chunks.crbegin(); it != chunks.crend(); ++it) snapshot->rows.append(*it);
+            }
             std::reverse(snapshot->rows.begin(), snapshot->rows.end());
             // Entry bounds off the GUI thread. Each source row and each run of
             // equal group values forms an entry; without a group role, rows
@@ -431,24 +489,20 @@ void MonospaceOutputModel::captureNext(const std::shared_ptr<Snapshot>& snapshot
             }
             if (snapshot->previous) snapshot->diff = Diff::compute(*snapshot->previous, snapshot->rows);
             snapshot->previous.reset();
-        }
-        return final;
-    }, [shared_state, snapshot, observer, post = m_services.post, off_gui_delete = m_off_gui_delete](bool done) {
-        if (snapshot->cancelled) { snapshot->previous.reset(); return; }
-        if (done) {
+            return true;
+        },
+        [shared_state, snapshot, off_gui_delete = m_off_gui_delete](bool done) {
+            if (!done || snapshot->cancelled) { snapshot->previous.reset(); return; }
             auto rows = execution::DeleteOffGui<Rows>(off_gui_delete, [&] {
                 return std::make_unique<Rows>(std::move(snapshot->rows));
             });
             if (!rows) { shared_state->publish({snapshot->generation, 0, {}, {}, false, tr("Output could not be prepared.")}); return; }
             shared_state->publish({snapshot->generation, snapshot->base_version, snapshot->diff, std::move(rows), snapshot->truncated, {}});
-        } else {
-            const auto next = [observer, generation = snapshot->generation] {
-                if (observer && observer->m_snapshot && observer->m_snapshot->generation == generation)
-                    observer->captureNext(observer->m_snapshot);
-            };
-            post(next);
-        }
-    }, [shared_state, snapshot](std::exception_ptr) { snapshot->previous.reset(); shared_state->publish({snapshot->generation, 0, {}, {}, false, tr("Output could not be prepared.")}); });
+        },
+        [shared_state, snapshot](std::exception_ptr) {
+            snapshot->previous.reset();
+            shared_state->publish({snapshot->generation, 0, {}, {}, false, tr("Output could not be prepared.")});
+        });
     if (!accepted) { m_busy = false; m_error = tr("Output could not be shown."); Q_EMIT changed(); }
 }
 
@@ -635,35 +689,23 @@ void MonospaceOutputModel::search(bool reset)
     if (!work || !matches) { m_search_busy = false; m_search_limited = true; Q_EMIT searchChanged(); return; }
     work->revision = m_search_revision; work->text = m_search_text; work->rows = m_rows; work->matches = std::move(matches); work->reset = reset;
     m_search = work; m_search_busy = true;
-    stepSearch(work);
-}
-
-void MonospaceOutputModel::stepSearch(const std::shared_ptr<Search>& work)
-{
     const auto shared_state = m_shared;
-    const QPointer<MonospaceOutputModel> observer{this};
     const auto accepted = SubmitOutput(m_services, [work] {
-        for (int n = 0; !work->cancelled && n < SEARCH_ROWS && work->row < work->rows->size(); ++n, ++work->row) {
-            const auto& text = work->rows->at(work->row).plain;
+        for (int row = 0; !work->cancelled && row < work->rows->size(); ++row) {
+            const auto& text = work->rows->at(row).plain;
             int start{0};
             while ((start = text.indexOf(work->text, start, Qt::CaseInsensitive)) >= 0) {
                 if (work->matches->size() >= SEARCH_MATCHES) { work->limited = true; return true; }
-                work->matches->append({work->row, start, start + int(work->text.size())});
+                work->matches->append({row, start, start + int(work->text.size())});
                 start += work->text.size();
             }
         }
-        return work->row >= work->rows->size();
-    }, [shared_state, observer, work, post = m_services.post](bool done) {
-        if (work->cancelled) return;
-        if (done) shared_state->publishSearch({work->revision, work->matches, work->limited, work->reset});
-        else {
-            const auto next = [observer, revision = work->revision] {
-                if (observer && observer->m_search && observer->m_search->revision == revision)
-                    observer->stepSearch(observer->m_search);
-            };
-            post(next);
-        }
-    }, [shared_state, work](std::exception_ptr) { shared_state->publishSearch({work->revision, std::make_shared<const Matches>(), true, work->reset}); });
+        return !work->cancelled;
+    }, [shared_state, work](bool done) {
+        if (done && !work->cancelled) shared_state->publishSearch({work->revision, work->matches, work->limited, work->reset});
+    }, [shared_state, work](std::exception_ptr) {
+        shared_state->publishSearch({work->revision, std::make_shared<const Matches>(), true, work->reset});
+    });
     if (!accepted) { m_search_busy = false; m_search_limited = true; Q_EMIT searchChanged(); }
 }
 

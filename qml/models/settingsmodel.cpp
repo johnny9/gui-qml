@@ -280,9 +280,7 @@ SettingsModel::SettingsModel(interfaces::Node& node, execution::Executor& execut
       m_post{guithread::ReliablePost(std::move(post))},
       m_queue{queue_kind},
       m_owns_core_queue{!settings_queue},
-      m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))},
-      m_outcomes{std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility)))}
+      m_core{settings_queue ? std::move(settings_queue) : std::make_shared<execution::WorkerQueue>(executor.makeQueue(queue_kind))}
 {
     runCommand([](interfaces::Node&, ArgsManager&) { return QString{}; });
 }
@@ -296,10 +294,9 @@ void SettingsModel::closeQueues(std::function<void()> drained)
 {
     if (!std::exchange(m_queues_closing, true)) {
         if (m_owns_core_queue) m_core->close();
-        m_core->whenDrained([outcomes = m_outcomes] { outcomes->close([] {}); });
     }
     if (drained) {
-        m_outcomes->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
+        m_core->whenDrained([post = m_post, drained = std::move(drained)] { post(drained); });
     }
 }
 
@@ -312,28 +309,30 @@ bool SettingsModel::submitWork(Work work, Done done, Failed failed)
     }
     const auto post = m_post;
     const QPointer<SettingsModel> observer{this};
+    auto work_fn = std::make_shared<Work>(std::move(work));
     auto done_fn = std::make_shared<Done>(std::move(done));
     auto failed_fn = std::make_shared<Failed>(std::move(failed));
-    auto task = execution::MakeTask(
-        std::move(work),
-        [post, observer, done_fn = std::move(done_fn)](auto result) mutable {
+    const bool submitted = m_core->post([post, observer, work_fn = std::move(work_fn),
+                                         done_fn = std::move(done_fn), failed_fn]() mutable {
+        try {
+            auto result = (*work_fn)();
+            work_fn.reset();
             auto value = std::make_shared<std::decay_t<decltype(result)>>(std::move(result));
             try {
                 post([observer, done_fn = std::move(done_fn), value = std::move(value)]() mutable {
                     if (observer && !observer->m_stopping) (*done_fn)(std::move(*value));
                 });
             } catch (...) {}
-        },
-        [post, observer, failed_fn](std::exception_ptr error) mutable {
+        } catch (...) {
+            work_fn.reset();
+            const auto error = std::current_exception();
             try {
                 post([observer, failed_fn = std::move(failed_fn), error]() mutable {
                     if (observer && !observer->m_stopping) (*failed_fn)(error);
                 });
             } catch (...) {}
-        });
-    const bool submitted = (m_owns_core_queue && m_queue == execution::Queue::Utility
-        ? bool(m_outcomes->postUtility(std::move(task)))
-        : bool(m_outcomes->post(*m_core, std::move(task))));
+        }
+    });
     if (!submitted) {
         const auto error = std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Transport});
         try {

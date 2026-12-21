@@ -4,7 +4,6 @@
 
 #include <qml/models/rpcconsolemodel.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <interfaces/node.h>
 #include <qml/models/rpccommandexecutor.h>
@@ -139,12 +138,20 @@ void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)
     beginInsertRows({}, first, first + count - 1);
     for (const auto& row : bounded) m_rows.append(row);
     m_characters += incoming;
+    m_snapshot.reset();
     endInsertRows();
     Q_EMIT countChanged();
 }
 
+std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::snapshot() const
+{
+    if (!m_snapshot) m_snapshot = std::make_shared<const Batch>(m_rows);
+    return m_snapshot;
+}
+
 std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::releaseRows(bool notify)
 {
+    m_snapshot.reset();
     if (m_rows.isEmpty()) return {};
     if (notify) beginResetModel();
     auto rows = std::make_shared<const Batch>(std::exchange(m_rows, {}));
@@ -344,9 +351,8 @@ struct RpcConsoleState {
         execution::WorkerQueue rpc, priority, outcomes;
     };
 
-    explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues,
-                               std::shared_ptr<execution::OutcomeQueue> delivery)
-        : drain(std::move(value)), queues(std::move(worker_queues)), outcome_delivery(std::move(delivery)) {}
+    explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues)
+        : drain(std::move(value)), queues(std::move(worker_queues)) {}
     struct Event {
         std::shared_ptr<const Rows> rows;
         QString history;
@@ -361,13 +367,11 @@ struct RpcConsoleState {
     std::vector<std::shared_ptr<const void>> disposed;
     std::shared_ptr<RpcConsoleDrainState> drain;
     const std::shared_ptr<Queues> queues;
-    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
     ~RpcConsoleState() {
         // Destroy retained payloads before acknowledging feature cleanup.
         releaseClosed(); events.clear(); commands.reset();
         const auto workers = {&queues->rpc, &queues->priority, &queues->outcomes};
         const auto remaining = std::make_shared<std::atomic_size_t>(workers.size());
-        outcome_delivery->close({});
         for (auto* worker : workers) {
             worker->close();
             worker->whenDrained([remaining, drain = drain] {
@@ -411,13 +415,21 @@ execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& sh
 {
     using execution::Queue;
     const auto queues = shared_state->queues;
-
-    auto packet = execution::MakeTask(std::move(work), std::move(done), std::move(failed));
-    if (queue_kind == Queue::Utility) {
-        return shared_state->outcome_delivery->postUtility(std::move(packet));
-    }
-    auto& worker = queue_kind == Queue::Priority ? queues->priority : queues->rpc;
-    return shared_state->outcome_delivery->post(worker, std::move(packet));
+    auto& worker = queue_kind == Queue::Utility ? queues->outcomes
+        : queue_kind == Queue::Priority ? queues->priority : queues->rpc;
+    auto work_fn = std::make_shared<Work>(std::move(work));
+    auto done_fn = std::make_shared<Done>(std::move(done));
+    const bool accepted = worker.post([work_fn = std::move(work_fn), done_fn = std::move(done_fn), failed = std::move(failed)]() mutable {
+        try {
+            auto result = (*work_fn)();
+            work_fn.reset();
+            (*done_fn)(std::move(result));
+        } catch (...) {
+            work_fn.reset();
+            if (failed) failed(std::current_exception());
+        }
+    });
+    return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
 }
 } // namespace
 
@@ -426,11 +438,10 @@ RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& ex
 {
     const auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
     auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
-    auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
-    auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(std::move(outcomes));
     m_shared = execution::DeleteOffGui<RpcConsoleState>(
         deleter->reserve(),
-        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues, std::move(delivery)); });
+        [&] { return std::make_unique<RpcConsoleState>(m_drain_state, queues); });
     const QPointer<RpcConsoleModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
         post([observer] { if (observer) observer->onResultReady(); });
@@ -440,8 +451,6 @@ RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& ex
         m_stopping = true; m_drain_state->disposed = true;
         m_completion_error = tr("Console cleanup is unavailable.");
     }
-    m_append_timer.setSingleShot(true);
-    connect(&m_append_timer, &QTimer::timeout, this, &RpcConsoleModel::appendPendingRows);
 }
 
 RpcConsoleModel::~RpcConsoleModel()
@@ -527,8 +536,7 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
     // The effect and its exact-once outcome remain in the accepted packet.
     if (stop) { m_stop_pending = true; m_stop_command = handle; }
     else { m_command = handle; m_command_id = command_id; m_command_generation = generation; m_command_context = context; m_executing = true; m_command_finished = false; }
-    const auto submitted = handle->startWith([&](auto done, auto failed) {
-        return SubmitConsole(shared_state,
+    const auto submitted = SubmitConsole(shared_state,
         [shared_state, pending, node, command, context, key_color, stop, context_changed, command_id, generation] {
             RpcCommandResult result_fact{command_id, generation, context};
             const auto time = QDateTime::currentDateTime().toString("hh:mm:ss");
@@ -601,10 +609,9 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
                 if (result_fact.attempted) publish(CMD_ERROR, tr("The command may not have finished. Check its effects before running it again."));
             }
             return result_fact;
-        }, [pending, done = std::move(done)](RpcCommandResult result) mutable { done(std::move(result)); },
-        [pending, failed = std::move(failed)](std::exception_ptr error) { failed(error); },
+        }, [pending, handle](RpcCommandResult result) mutable { handle->succeed(std::move(result)); },
+        [pending, handle](std::exception_ptr error) { handle->fail(std::move(error)); },
         stop ? execution::Queue::Priority : execution::Queue::Rpc);
-    });
     if (!observer || m_stopping) return bool(submitted);
     if (!submitted) {
         if (stop) { m_stop_pending = false; m_stop_command.reset(); }
@@ -664,7 +671,6 @@ void RpcConsoleModel::clear()
     if (m_stopping) return;
     if (m_output_generation == std::numeric_limits<quint64>::max()) { close(); return; }
     ++m_output_generation;
-    m_append_timer.stop();
     for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));
     m_pending_rows.clear();
     if (m_last_command_context && m_last_command_context->target == RpcCommandContext::Target::Wallet) m_last_command_context.reset();
@@ -812,20 +818,19 @@ void RpcConsoleModel::onResultReady()
 void RpcConsoleModel::appendPendingRows()
 {
     if (m_stopping) return;
-    int size_limit{16};
     Rows staged;
-    while (size_limit && !m_pending_rows.empty()) {
-        auto& next = m_pending_rows.front();
-        const int count = std::min(size_limit, int(next.rows->size()) - next.offset);
-        for (int row = 0; row < count; ++row) staged.append(next.rows->at(next.offset + row));
-        next.offset += count; size_limit -= count;
-        if (next.offset == next.rows->size()) { cleanupOutput(std::move(next.rows)); m_pending_rows.pop_front(); }
+    while (!m_pending_rows.empty()) {
+        auto next = std::move(m_pending_rows.front());
+        m_pending_rows.pop_front();
+        if (next.rows) {
+            for (int row = next.offset; row < next.rows->size(); ++row) staged.append(next.rows->at(row));
+            cleanupOutput(std::move(next.rows));
+        }
     }
     const QPointer<RpcConsoleModel> observer{this};
     if (!staged.isEmpty()) m_output_model.appendRows(staged, 0, staged.size());
     if (!observer || m_stopping) return;
-    if (!m_pending_rows.empty()) m_append_timer.start(0);
-    else if (m_command_finished) setExecuting(false);
+    if (m_command_finished) setExecuting(false);
 }
 
 void RpcConsoleModel::setExecuting(bool executing)
@@ -836,7 +841,6 @@ void RpcConsoleModel::setExecuting(bool executing)
 void RpcConsoleModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
-    m_append_timer.stop();
     { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
       if (m_shared->commands) m_shared->disposed.push_back(std::exchange(m_shared->commands, {})); }
     for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));

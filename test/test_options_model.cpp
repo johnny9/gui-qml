@@ -789,7 +789,7 @@ void OptionsModelTests::acceptedRuntimeWriteDrainsOnSharedQueues()
 
         QVERIFY(shared.step(execution::Queue::Utility));
         while (graph.publish()) {}
-        QCOMPARE(drained.size(), 0); // Physical queue drain still has to run.
+        QCOMPARE(drained.size(), 1);
         QVERIFY(graph.settle());
         QCOMPARE(drained.size(), 1);
         QCOMPARE(published.size(), 0);

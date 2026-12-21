@@ -5,7 +5,6 @@
 #ifndef BITCOIN_QML_BLOCKCLOCKSNAPSHOT_H
 #define BITCOIN_QML_BLOCKCLOCKSNAPSHOT_H
 
-#include <qml/snapshotquery.h>
 #include <memory>
 #include <QList>
 #include <QMetaType>

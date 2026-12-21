@@ -5,6 +5,7 @@
 #ifndef BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 #define BITCOIN_QML_COMPONENTS_BLOCKCLOCKDIAL_H
 
+#include <qml/asynctask.h>
 #include <qml/blockclocksnapshot.h>
 #include <qml/guithread.h>
 #include <qml/uiservices.h>
@@ -127,7 +128,8 @@ private:
     struct Frame;
     void initializeNative();
     void requestFrame();
-    void publishFrame();
+    void publishFrame(std::shared_ptr<const Frame> frame);
+    void publishFrameFailed();
     void notifyRenderState();
     void paintConnectingAnimation(QPainter * painter);
     void paintProgress(QPainter * painter);
@@ -153,10 +155,9 @@ private:
     qreal m_current_time_fraction{0.0};
     QPointer<UiServices> m_display;
     guithread::Post m_post;
-    execution::SnapshotQuery<std::shared_ptr<const Frame>>::Post m_status_post;
     execution::OffGuiDelete m_off_gui_delete;
     std::shared_ptr<Native> m_native;
-    std::shared_ptr<execution::SnapshotQuery<std::shared_ptr<const Frame>>> m_query;
+    std::unique_ptr<execution::AsyncTask> m_render_task;
     std::shared_ptr<const Input> m_input;
     std::shared_ptr<const Frame> m_frame;
     blockclock::Snapshot m_source;

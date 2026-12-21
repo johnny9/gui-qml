@@ -6,7 +6,6 @@
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 #include <interfaces/node.h>
 #include <QPointer>
 #include <QTimer>
@@ -42,7 +41,6 @@ struct NetworkTrafficTower::Queues {
           core(shared_node ? std::move(shared_node)
                            : std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Node))),
           utility(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::Queue::Utility))),
-          outcomes(std::make_shared<execution::OutcomeQueue>(utility)),
           deleter(std::make_shared<execution::OffGuiDeleter>(utility)) {}
 
     bool store(std::shared_ptr<const TrafficSnapshot> value)
@@ -73,7 +71,6 @@ struct NetworkTrafficTower::Queues {
     const bool owns_core{true};
     std::shared_ptr<execution::WorkerQueue> core;
     const std::shared_ptr<execution::WorkerQueue> utility;
-    const std::shared_ptr<execution::OutcomeQueue> outcomes;
     const std::shared_ptr<execution::OffGuiDeleter> deleter;
     std::mutex mutex;
     // An engaged null value reports a failed read.
@@ -309,7 +306,6 @@ void NetworkTrafficTower::close()
     queues->core->whenDrained([queues, engine = std::exchange(m_engine, {})]() mutable {
         engine.reset();
         queues->deleter->close({});
-        queues->outcomes->close({});
     });
 }
 void NetworkTrafficTower::beginShutdown()
@@ -317,8 +313,11 @@ void NetworkTrafficTower::beginShutdown()
     if (std::exchange(m_shutdown_started, true)) return;
     close();
     const QPointer<NetworkTrafficTower> observer{this};
-    m_queues->utility->whenDrained([observer, post = m_post] {
-        post([observer] { if (observer) Q_EMIT observer->drained(); });
+    const auto queues = m_queues;
+    queues->core->whenDrained([queues, observer, post = m_post] {
+        queues->utility->whenDrained([observer, post] {
+            post([observer] { if (observer) Q_EMIT observer->drained(); });
+        });
     });
 }
 void NetworkTrafficTower::startSampling(){
@@ -343,14 +342,6 @@ void NetworkTrafficTower::requestSnapshot(bool sample){
     const bool take_sample=std::exchange(m_need_sample,false);const bool active=m_active;const auto generation=m_activation_generation;const auto window=m_window;
     const QPointer<NetworkTrafficTower> observer{this};
     const auto queues = m_queues;
-    const auto read = [engine = m_engine, node = &m_node, deleter = queues->deleter, take_sample, active, generation, window] {
-        engine->setFilterWindowSize(window);
-        engine->setActive(active, generation);
-        if (take_sample) engine->sample(*node);
-        return execution::DeleteOffGui<const TrafficSnapshot>(deleter->reserve(), [&] {
-            return std::make_unique<const TrafficSnapshot>(engine->snapshot);
-        });
-    };
     const auto done = [queues, observer, post = m_post](std::shared_ptr<const TrafficSnapshot> snapshot) {
         if (!queues->store(std::move(snapshot))) return;
         post([queues, observer] {
@@ -359,8 +350,22 @@ void NetworkTrafficTower::requestSnapshot(bool sample){
             if (result) observer->finishSnapshot(std::move(*result));
         });
     };
-    auto packet = execution::MakeTask(read, done, [done](std::exception_ptr) { done({}); });
-    if (!queues->outcomes->post(*queues->core, std::move(packet))) {
+    const bool accepted = queues->core->post(
+        [engine = m_engine, node = &m_node, deleter = queues->deleter,
+         take_sample, active, generation, window, done]() {
+            std::shared_ptr<const TrafficSnapshot> snapshot;
+            try {
+                engine->setFilterWindowSize(window);
+                engine->setActive(active, generation);
+                if (take_sample) engine->sample(*node);
+                snapshot = execution::DeleteOffGui<const TrafficSnapshot>(deleter->reserve(), [&] {
+                    return std::make_unique<const TrafficSnapshot>(engine->snapshot);
+                });
+            } catch (...) {
+            }
+            done(std::move(snapshot));
+        });
+    if (!accepted) {
         done({});
     }
     if(observer&&!m_stopping)Q_EMIT sampleStateChanged();

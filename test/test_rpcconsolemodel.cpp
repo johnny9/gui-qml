@@ -361,8 +361,7 @@ void RpcConsoleModelTests::manualExecutionSeparatesEffectOutcomeAndPublication()
     QCOMPARE(node.effects, 0); QVERIFY(model.executing()); QCOMPARE(model.outputModel()->rowCount(), 0);
     QVERIFY(env.step());
     QCOMPARE(node.effects, 1); QVERIFY(model.executing()); QCOMPARE(model.outputModel()->rowCount(), 0);
-    QVERIFY(env.step()); // Utility owns the actual outcome, GUI still untouched.
-    QCOMPARE(node.effects, 1); QCOMPARE(model.outputModel()->rowCount(), 0);
+    QVERIFY(model.commandStatus()->result()); // Effect recorded its actual outcome, GUI still untouched.
     env.publishAll();
     QVERIFY(!model.executing()); QCOMPARE(model.outputModel()->rowCount(), 2);
     QCOMPARE(replyHtml(model.outputModel()), QStringLiteral("7"));
@@ -400,10 +399,7 @@ void RpcConsoleModelTests::sharedSchedulerClosureWaitsForActualNativeRetirement(
     model.beginShutdown();
     QVERIFY(!model.submitNodeCommand("getblockcount")); QCOMPARE(drained.size(), 0);
     QVERIFY(env.step(execution::Queue::Rpc)); QCOMPARE(node.effects, 1);
-    env.publishAll(); QCOMPARE(drained.size(), 0); QVERIFY(!command_status->result());
-    QVERIFY(env.step(execution::Queue::Utility));
-    env.publishAll();
-    QVERIFY(command_status->result()); QCOMPARE(drained.size(), 0); // Outcomes do not acknowledge queue retirement.
+    env.publishAll(); QVERIFY(command_status->result()); QCOMPARE(drained.size(), 0); // Outcomes do not acknowledge queue retirement.
     env.drain(); QVERIFY(env.quiescent());
     env.publishAll();
     QCOMPARE(drained.size(), 1); QCOMPARE(model.outputModel()->rowCount(), 0);
@@ -788,8 +784,7 @@ void RpcConsoleModelTests::clearDuringExecuteKeepsAcceptedOutcome_data()
 {
     QTest::addColumn<int>("stage");
     QTest::newRow("before-effect") << 0;
-    QTest::newRow("effect-before-domain") << 1;
-    QTest::newRow("domain-before-gui") << 2;
+    QTest::newRow("effect-before-gui") << 1;
 }
 
 void RpcConsoleModelTests::clearDuringExecuteKeepsAcceptedOutcome()
@@ -851,7 +846,7 @@ void RpcConsoleModelTests::clearAfterPartialProjectionDoesNotStrandBusy()
     QVERIFY(model.submitNodeCommand("getblockcount"));
     env.drain(); QVERIFY(env.publishNext());
     QVERIFY(model.commandStatus()->result());
-    QVERIFY(model.outputModel()->rowCount() > 0); QVERIFY(model.executing());
+    QVERIFY(model.outputModel()->rowCount() > 0); QVERIFY(!model.executing());
     model.clear();
     QCOMPARE(model.outputModel()->rowCount(), 0); QVERIFY(!model.executing());
 }
@@ -961,8 +956,6 @@ void RpcConsoleModelTests::acceptedRpcDeliversOnUtilityAfterExecutorCloses()
     env.executor.stopAndJoin();
     QVERIFY(env.step(execution::Queue::Rpc));
     QCOMPARE(node.lastUri(), QStringLiteral("/wallet/original"));
-    QVERIFY(!command_status->result());
-    QVERIFY(env.step(execution::Queue::Utility));
     const auto result = command_status->result();
     QVERIFY(result && result->value);
     QVERIFY(result->value->context == RpcCommandContext::ForWallet("original"));
@@ -971,16 +964,9 @@ void RpcConsoleModelTests::acceptedRpcDeliversOnUtilityAfterExecutorCloses()
 
 void RpcConsoleModelTests::acceptedCancellationStaysKnownNotStarted()
 {
-    int effects{0}, notices{0};
+    int notices{0};
     const auto command_status = std::make_shared<RpcCommandHandle>([&] { ++notices; });
-    std::shared_ptr<execution::Task> task;
-    QVERIFY(command_status->startWith([&](auto done, auto failed) {
-        task = execution::MakeTask([&] { ++effects; return RpcCommandResult{}; }, std::move(done), std::move(failed));
-        return execution::SubmitResult{};
-    }));
-    task->notStarted(execution::NotStarted::Cause::Cancelled);
-    task->deliver();
-    QCOMPARE(effects, 0);
+    command_status->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
     QCOMPARE(notices, 1);
     const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->error); QVERIFY(!result->value);
     bool known_not_started{false};

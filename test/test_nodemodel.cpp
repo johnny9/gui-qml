@@ -727,7 +727,6 @@ void NodeModelTests::manualInitializationWaitsForNativeSubscriptionAndPublicatio
     QVERIFY(env.step(execution::Queue::Node)); // Core installs all public notification handlers.
     QCOMPARE(node.calls.handleQuestion.load(), 1); QCOMPARE(initialize.size(), 0);
     QCOMPARE(disconnected, 0);
-    QVERIFY(env.step(execution::Queue::Utility)); // Utility records subscription outcome.
     QCOMPARE(initialize.size(), 0);
     env.publishAll();
     QVERIFY(model.notificationsReady()); QCOMPARE(initialize.size(), 1);
@@ -864,9 +863,6 @@ void NodeModelTests::sharedObservationsUseCoreAndPriorityAndDrainBeforeNodeShutd
     while (step(Queue::Node)) {}
     QCOMPARE(node.calls.getMempoolSize.load(), 1);
     QCOMPARE(node.calls.getNodeCount.load(), 2);
-    QCOMPARE(model.mempoolTransactionCount(), 0);
-    QVERIFY(step(Queue::Utility));
-    while (step(Queue::Utility)) {}
     QCOMPARE(model.mempoolTransactionCount(), 0);
     QVERIFY(!model.notificationsReady());
     env.publishAll();
@@ -1283,7 +1279,6 @@ void NodeModelTests::peerAdmissionDoesNotWaitForNetworkObservation()
         QVERIFY(env.step(execution::Queue::Node));
     }
     QCOMPARE(effects, 1);
-    QVERIFY(env.step(execution::Queue::Utility));
     while (env.step(execution::Queue::Utility)) {} // Shutdown can also queue cleanup here.
     QCOMPARE(node.calls.disconnectById.load(), 1);
     QVERIFY(model.peerCommands()->pending()); // Its GUI receipt is still held.
@@ -3362,11 +3357,12 @@ void NodeModelTests::manualBlockRowsRejectOlderStatusRead()
     QVERIFY(DrainManualNodeTurns(env));
     tips.peers(1); env.publishAll();
     QVERIFY(env.step(execution::Queue::Node)); // Native status read owns the old 200/200 facts.
-    if (domain_first) QVERIFY(env.step(execution::Queue::Utility));
+    ManualExecutor::Turn held_old;
+    if (!domain_first) { held_old = env.takePublicationBack(); QVERIFY(held_old); }
     tips.block = tips.header = 170; tips.block_time = tips.header_time = tips.now - 30;
     tips.block_tip(SynchronizationState::POST_INIT, interfaces::BlockTip{170, tips.block_time, uint256{}}, 0.9999);
     env.publishAll();
-    if (!domain_first) { QVERIFY(env.step(execution::Queue::Utility)); env.publishAll(); }
+    if (held_old) { held_old(); env.publishAll(); }
     QCOMPARE(model.blockTipHeight(), 170);
     // The later read has not run: an information consumer must already see
     // the downgoing public notification, rather than the maximum of two ages.

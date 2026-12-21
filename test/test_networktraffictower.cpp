@@ -350,22 +350,19 @@ void NetworkTrafficTowerTests::sharedQueuesKeepLateTrafficSnapshotsOutOfTheClose
     });
     tower.setActive(true);
     QVERIFY(step(Queue::Node));
-    QVERIFY(step(Queue::Utility));
     publish();
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 0);
     tower.startSampling();
     QVERIFY(step(Queue::Node));
     QCOMPARE(node.calls.getTotalBytesRecv.load(), 1);
     QCOMPARE(tower.totalBytesReceived(), quint64{0});
-    QVERIFY(step(Queue::Utility));
     publish();
     QCOMPARE(tower.totalBytesReceived(), quint64{100});
 
     received = 150;
     timer->advance();
     if (outcome_ready) {
-        QVERIFY(step(Queue::Node));
-        QVERIFY(step(Queue::Utility)); // Hold the result at the GUI boundary.
+        QVERIFY(step(Queue::Node)); // Hold the result at the GUI boundary.
     }
     received = 200;
     timer->advance();

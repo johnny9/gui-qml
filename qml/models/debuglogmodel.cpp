@@ -7,7 +7,6 @@
 #include <qml/execution.h>
 #include <qml/guithread.h>
 #include <qml/offguideleter.h>
-#include <qml/outcomequeue.h>
 
 #include <logging.h>
 #include <util/threadnames.h>
@@ -136,9 +135,8 @@ struct DebugLogModel::SharedState {
               outcomes(executor.makeQueue(execution::Queue::Utility)) {}
         execution::WorkerQueue reads, outcomes;
     };
-    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues,
-                         std::shared_ptr<execution::OutcomeQueue> delivery)
-        : drain(std::move(value)), queues(std::move(worker_queues)), outcome_delivery(std::move(delivery)) {}
+    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<Queues> worker_queues)
+        : drain(std::move(value)), queues(std::move(worker_queues)) {}
     ~SharedState() {
         // Final cleanup owns the remaining payloads, including values
         // whose eager cleanup was refused.
@@ -146,11 +144,10 @@ struct DebugLogModel::SharedState {
         drain->disposed = true;
         try { drain->notify(); } catch (...) {}
         queues->reads.close();
-        outcome_delivery->close({});
+        queues->outcomes.close();
     }
     std::shared_ptr<DrainState> drain;
     const std::shared_ptr<Queues> queues;
-    const std::shared_ptr<execution::OutcomeQueue> outcome_delivery;
     std::mutex mutex;
     std::shared_ptr<Update> update;
     std::vector<std::shared_ptr<const void>> disposed;
@@ -188,11 +185,10 @@ DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::
 {
     auto queues = std::make_shared<SharedState::Queues>(executor);
     auto outcomes = std::shared_ptr<execution::WorkerQueue>{queues, &queues->outcomes};
-    auto deleter = std::make_shared<execution::OffGuiDeleter>(outcomes);
-    auto delivery = std::make_shared<execution::OutcomeQueue>(std::move(outcomes));
+    auto deleter = std::make_shared<execution::OffGuiDeleter>(std::move(outcomes));
     m_shared = execution::DeleteOffGui<SharedState>(
         deleter->reserve(),
-        [&] { return std::make_unique<SharedState>(m_drain_state, queues, std::move(delivery)); });
+        [&] { return std::make_unique<SharedState>(m_drain_state, queues); });
     if (m_shared) m_state = std::make_shared<State>();
     const QPointer<DebugLogModel> observer{this};
     m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
@@ -205,8 +201,6 @@ DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::
     }
     m_debounce.setSingleShot(true); m_debounce.setInterval(500);
     connect(&m_debounce, &QTimer::timeout, this, [this] { refresh(); });
-    m_apply_timer.setSingleShot(true);
-    connect(&m_apply_timer, &QTimer::timeout, this, &DebugLogModel::applyUpdate);
     connectFileWatcher();
     if (!m_log_to_file) {
         m_open_error = tr("Writing the debug log to a file is turned off.");
@@ -221,6 +215,12 @@ DebugLogModel::~DebugLogModel()
     stop();
     m_changing_rows = false;
     finishStop();
+}
+
+DebugLogModel::Snapshot DebugLogModel::snapshot() const
+{
+    if (m_changing_rows || !m_snapshot || static_cast<size_t>(m_snapshot->size()) != m_display_lines.size()) return {};
+    return m_snapshot;
 }
 
 int DebugLogModel::rowCount(const QModelIndex& parent) const
@@ -413,8 +413,14 @@ void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_res
         shared_state->notify();
     };
     const auto queues = shared_state->queues;
-    auto packet = execution::MakeTask(read_log, completed, on_failure);
-    const bool submitted = bool(shared_state->outcome_delivery->post(queues->reads, std::move(packet)));
+    const bool submitted = queues->reads.post([read_log, completed, on_failure]() mutable {
+        try {
+            auto update = read_log();
+            completed(std::move(update));
+        } catch (...) {
+            on_failure(std::current_exception());
+        }
+    });
     if (!owns()) return;
     if (!submitted) {
         m_read_in_flight = false;
@@ -506,7 +512,8 @@ void DebugLogModel::stop()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     m_stopping = true; ++m_work_generation; ++m_interest_revision;
-    m_debounce.stop(); m_apply_timer.stop();
+    m_debounce.stop();
+    m_snapshot.reset();
     if (m_shared) {
         m_shared->cancelled = true;
         std::lock_guard lock{m_shared->mutex};
@@ -1017,7 +1024,7 @@ void DebugLogModel::receiveUpdate()
         if (read || was_pending) requestUpdate(read, full, true);
         return;
     }
-    m_update = update; m_apply_stage = m_apply_position = 0;
+    m_update = update;
     if (update->did_read) {
         if (m_log_available != update->file_opened) {
             m_log_available = update->file_opened; Q_EMIT logAvailableChanged();
@@ -1038,6 +1045,7 @@ void DebugLogModel::receiveUpdate()
         m_changing_rows = true;
         beginResetModel();
         if (!observer) return;
+        m_snapshot.reset();
         cleanupValue(shared_state, std::make_shared<const std::deque<LogLine>>(std::exchange(m_display_lines, {})));
         if (!observer) return;
         endResetModel();
@@ -1064,52 +1072,57 @@ void DebugLogModel::applyUpdate()
     };
     const auto& update = *frame;
     const auto& lines = *update.display;
-    int size_limit{16};
-    while (size_limit && m_apply_stage < 4) {
-        int count{0};
-        if (m_apply_stage == 0) {
-            const int target = update.common ? update.old_start + update.common : 0;
-            count = std::min(size_limit, int(m_display_lines.size()) - target);
-            if (count) {
-                const int first = m_display_lines.size() - count;
-                m_changing_rows = true; beginRemoveRows({}, first, m_display_lines.size() - 1);
-                if (!observer) return;
-                for (int i = 0; i < count; ++i) m_display_lines.pop_back();
-                endRemoveRows();
-            } else ++m_apply_stage;
-        } else if (m_apply_stage == 1) {
-            count = std::min(size_limit, int(m_display_lines.size()) - update.common);
-            if (count) {
-                m_changing_rows = true; beginRemoveRows({}, 0, count - 1);
-                if (!observer) return;
-                for (int i = 0; i < count; ++i) m_display_lines.pop_front();
-                endRemoveRows();
-            } else { ++m_apply_stage; m_apply_position = update.new_start; }
-        } else if (m_apply_stage == 2) {
-            count = std::min(size_limit, m_apply_position);
-            if (count) {
-                m_changing_rows = true; beginInsertRows({}, 0, count - 1);
-                if (!observer) return;
-                for (int i = 0; i < count; ++i) m_display_lines.push_front(lines[--m_apply_position]);
-                endInsertRows();
-            } else { ++m_apply_stage; m_apply_position = update.new_start + update.common; }
-        } else {
-            count = std::min(size_limit, int(lines.size()) - m_apply_position);
-            if (count) {
-                const int first = m_display_lines.size();
-                m_changing_rows = true; beginInsertRows({}, first, first + count - 1);
-                if (!observer) return;
-                for (int i = 0; i < count; ++i) m_display_lines.push_back(lines[m_apply_position++]);
-                endInsertRows();
-            } else ++m_apply_stage;
-        }
+
+    // Apply all structural changes in a single GUI turn with at most 4 batched range signals.
+    const int tail_target = update.common ? update.old_start + update.common : 0;
+    if (const int tail_remove = int(m_display_lines.size()) - tail_target; tail_remove > 0) {
+        const int first = int(m_display_lines.size()) - tail_remove;
+        m_changing_rows = true;
+        beginRemoveRows({}, first, int(m_display_lines.size()) - 1);
+        if (!observer) return;
+        for (int i = 0; i < tail_remove; ++i) m_display_lines.pop_back();
+        endRemoveRows();
         if (!observer) return;
         m_changing_rows = false;
         if (m_stopping) { finishStop(); return; }
         if (!owns()) return;
-        size_limit -= count;
     }
-    if (m_apply_stage < 4) { m_apply_timer.start(0); return; }
+    if (const int head_remove = int(m_display_lines.size()) - update.common; head_remove > 0) {
+        m_changing_rows = true;
+        beginRemoveRows({}, 0, head_remove - 1);
+        if (!observer) return;
+        for (int i = 0; i < head_remove; ++i) m_display_lines.pop_front();
+        endRemoveRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopping) { finishStop(); return; }
+        if (!owns()) return;
+    }
+    if (update.new_start > 0) {
+        m_changing_rows = true;
+        beginInsertRows({}, 0, update.new_start - 1);
+        if (!observer) return;
+        for (int i = update.new_start - 1; i >= 0; --i) m_display_lines.push_front(lines[i]);
+        endInsertRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopping) { finishStop(); return; }
+        if (!owns()) return;
+    }
+    const int tail_start = update.new_start + update.common;
+    if (const int tail_insert = int(lines.size()) - tail_start; tail_insert > 0) {
+        const int first = int(m_display_lines.size());
+        m_changing_rows = true;
+        beginInsertRows({}, first, first + tail_insert - 1);
+        if (!observer) return;
+        for (int i = tail_start; i < int(lines.size()); ++i) m_display_lines.push_back(lines[i]);
+        endInsertRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopping) { finishStop(); return; }
+        if (!owns()) return;
+    }
+    m_snapshot = update.display;
     const int newly_completed = update.newly_completed;
     cleanupValue(shared_state, std::exchange(m_update, {}));
     if (!observer || m_stopping || m_work_generation != generation) return;

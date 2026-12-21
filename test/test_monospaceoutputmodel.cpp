@@ -365,12 +365,9 @@ private Q_SLOTS:
         model.setServices(ports.services()); model.setSourceModel(&source);
         const auto cleanup = qScopeGuard([&] { model.close(); ports.settle(); });
         QCoreApplication::processEvents();
-        QCOMPARE(source.reads, 32); // Each GUI turn captures at most32 source rows.
+        QCOMPARE(source.reads, 130); // Single-turn synchronous capture on GUI before background projection.
         ports.env.drain();
-        QCOMPARE(source.reads, 32); // Background projection never reads the QObject source.
-        QCOMPARE(model.rowCount(), 0); QVERIFY(model.busy());
-        ports.env.publishAll(); // One bounded capture continuation; it cannot finish the130-row projection.
-        QCOMPARE(source.reads, 64);
+        QCOMPARE(source.reads, 130); // Background projection never reads the QObject source.
         QCOMPARE(model.rowCount(), 0); QVERIFY(model.busy());
         ports.settle();
         QCOMPARE(source.reads, 130);
@@ -379,7 +376,7 @@ private Q_SLOTS:
         QCOMPARE(model.data(model.index(129, 0), MonospaceOutputModel::PlainContentRole).toString(), source.lines.back());
         model.nextSearchResult(); model.previousSearchResult(); QCOMPARE(model.currentSearchResultIndex(), -1);
         model.setSearchText(QStringLiteral("needle"));
-        ports.env.drain(); ports.env.publishAll();
+        ports.env.drain();
         QCOMPARE(model.searchResultCount(), 0); QVERIFY(model.searchBusy());
         ports.settle();
         QCOMPARE(model.searchResultCount(), 260); QVERIFY(!model.searchBusy()); QVERIFY(!model.searchLimited());

@@ -104,10 +104,6 @@ UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution:
                                  queue_kind == execution::Queue::Utility ? execution::UtilityWorker::IO
                                                                          : execution::UtilityWorker::Control))
                            : throw std::invalid_argument("UI preferences require the shared application executor"))),
-      m_outcomes(std::make_shared<execution::OutcomeQueue>(
-          std::make_shared<execution::WorkerQueue>(
-              executor ? executor->makeQueue(execution::Queue::Utility)
-                       : throw std::invalid_argument("UI preferences require the shared application executor")))),
       m_post(guithread::ReliablePost(std::move(post))),
       m_native(std::make_shared<Native>(Native{std::move(id), {}, 0}))
 {
@@ -195,8 +191,7 @@ bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&
     const auto mark_failed = [write_status] {
         if (write_status && write_status->load() == Pending) *write_status = Failed;
     };
-    auto task = execution::MakeTask(
-        [effect = std::move(effect), mark_failed]() mutable {
+    if (m_effects->post([effect = std::move(effect), mark_failed, deliver]() mutable {
             std::shared_ptr<const Result> result;
             try {
                 auto output = std::make_shared<Result>();
@@ -205,10 +200,8 @@ bool UiPreferencesStore::submit(quint64 operation_id, std::function<void(Result&
             } catch (...) {
                 mark_failed();
             }
-            return result;
-        },
-        deliver, {});
-    if (m_outcomes->post(*m_effects, std::move(task))) return true;
+            deliver(std::move(result));
+        })) return true;
 
     mark_failed();
     if (observer && !m_closed) {
@@ -244,7 +237,6 @@ void UiPreferencesStore::close()
     m_closed = true;
     m_pending = 0;
     if (m_owns_effects) m_effects->close();
-    m_effects->whenDrained([outcomes = m_outcomes] { outcomes->close({}); });
     m_result.reset();
     m_native.reset();
 }
@@ -252,18 +244,35 @@ void UiPreferencesStore::whenDrained(std::function<void()> done)
 {
     close();
     if (!done) return;
-    m_outcomes->whenDrained([post = m_post, done = std::move(done)] { post(done); });
+    m_effects->whenDrained([post = m_post, done = std::move(done)] { post(done); });
 }
 bool UiPreferencesStore::attach(AppPreferences* view){
     if(m_closed)return false;
     const auto id=++m_next_view;m_views.emplace(id,view);
     connect(view,&QObject::destroyed,this,[this,id]{m_views.erase(id);});return true;
 }
-void UiPreferencesStore::notifyViews(){if(m_closed)return;if(m_notify_scheduled){m_notify_again=true;return;}m_notify_cursor=0;m_notify_scheduled=true;const QPointer<UiPreferencesStore> guard{this};try{m_post([guard]{if(guard)guard->notifyTurn();});}catch(...){m_notify_scheduled=false;}}
-void UiPreferencesStore::notifyTurn(){
-    if(m_closed){m_notify_scheduled=false;return;}const QPointer<UiPreferencesStore> guard{this};int count{0};
-    while(count++<32){const auto it=m_views.upper_bound(m_notify_cursor);if(it==m_views.end()){m_notify_scheduled=false;if(std::exchange(m_notify_again,false))notifyViews();return;}m_notify_cursor=it->first;const auto view=it->second;if(view)Q_EMIT view->changed();if(!guard||m_closed)return;}
-    try{m_post([guard]{if(guard)guard->notifyTurn();});}catch(...){m_notify_scheduled=false;}
+void UiPreferencesStore::notifyViews()
+{
+    if (m_closed) return;
+    if (m_notify_scheduled) { m_notify_again = true; return; }
+    m_notify_scheduled = true;
+    const QPointer<UiPreferencesStore> guard{this};
+    try { m_post([guard] { if (guard) guard->notifyTurn(); }); }
+    catch (...) { m_notify_scheduled = false; }
+}
+void UiPreferencesStore::notifyTurn()
+{
+    if (m_closed) { m_notify_scheduled = false; return; }
+    const QPointer<UiPreferencesStore> guard{this};
+    std::vector<QPointer<AppPreferences>> views;
+    views.reserve(m_views.size());
+    for (const auto& [id, view] : m_views) views.push_back(view);
+    for (const auto& view : views) {
+        if (view) Q_EMIT view->changed();
+        if (!guard || m_closed) return;
+    }
+    m_notify_scheduled = false;
+    if (std::exchange(m_notify_again, false)) notifyViews();
 }
 void AppPreferences::componentComplete(){if(auto* context=qmlContext(this))configure(qobject_cast<UiPreferencesStore*>(context->contextProperty(QStringLiteral("uiPreferencesStore")).value<QObject*>()));}
 void AppPreferences::configure(UiPreferencesStore* store){if(m_store||!store)return;m_store=store;if(!store->attach(this))m_store=nullptr;Q_EMIT changed();}

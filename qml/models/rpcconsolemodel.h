@@ -5,10 +5,10 @@
 #ifndef BITCOIN_QML_MODELS_RPCCONSOLEMODEL_H
 #define BITCOIN_QML_MODELS_RPCCONSOLEMODEL_H
 
+#include <qml/execution.h>
 #include <qml/executor.h>
 #include <qml/guithread.h>
 #include <qml/models/rpccommandexecutor.h>
-#include <qml/snapshotquery.h>
 
 #include <QAbstractListModel>
 #include <QVariantMap>
@@ -16,9 +16,13 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
-#include <QTimer>
-#include <deque>
 #include <QVector>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 
 namespace interfaces {
 class Node;
@@ -87,6 +91,7 @@ public:
     Q_INVOKABLE QVariantMap entry(int row) const;
     /** The entry facts of @p command_id and @p category, stable across front trimming. */
     Q_INVOKABLE QVariantMap entryForCommand(quint64 command_id, int category) const;
+    std::shared_ptr<const Batch> snapshot() const;
     std::shared_ptr<const Batch> releaseRows(bool notify = true);
 
 Q_SIGNALS:
@@ -94,6 +99,7 @@ Q_SIGNALS:
 
 private:
     Batch m_rows;
+    mutable std::shared_ptr<const Batch> m_snapshot;
     qsizetype m_characters{0};
 };
 
@@ -105,7 +111,42 @@ struct RpcCommandResult {
     Outcome outcome{Outcome::NotStarted};
     bool attempted{false};
 };
-using RpcCommandHandle = execution::AsyncCommand<RpcCommandResult>;
+
+class RpcCommandHandle final {
+public:
+    struct Result {
+        std::optional<RpcCommandResult> value;
+        std::exception_ptr error;
+    };
+    explicit RpcCommandHandle(std::function<void()> notify = {}) : m_notify(std::move(notify)) {}
+    std::optional<Result> result() const
+    {
+        std::lock_guard lock{m_mutex};
+        return m_result;
+    }
+    void succeed(RpcCommandResult value)
+    {
+        {
+            std::lock_guard lock{m_mutex};
+            if (m_result) return;
+            m_result = Result{std::move(value), {}};
+        }
+        if (m_notify) m_notify();
+    }
+    void fail(std::exception_ptr error)
+    {
+        {
+            std::lock_guard lock{m_mutex};
+            if (m_result) return;
+            m_result = Result{std::nullopt, std::move(error)};
+        }
+        if (m_notify) m_notify();
+    }
+private:
+    mutable std::mutex m_mutex;
+    std::optional<Result> m_result;
+    std::function<void()> m_notify;
+};
 
 /**
  * Model for the RPC command console page.
@@ -243,7 +284,6 @@ private:
     bool m_completion_busy{false};
     bool m_metadata_pending{false};
     bool m_command_finished{false};
-    QTimer m_append_timer;
     struct PendingRows { std::shared_ptr<const RpcOutputListModel::Batch> rows; int offset{0}; };
     std::deque<PendingRows> m_pending_rows;
 };

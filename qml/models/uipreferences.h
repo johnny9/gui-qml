@@ -5,7 +5,6 @@
 #define BITCOIN_QML_MODELS_UIPREFERENCES_H
 #include <qml/executor.h>
 #include <qml/guithread.h>
-#include <qml/outcomequeue.h>
 #include <qml/settingsnamespace.h>
 #include <qml/preferenceswatch.h>
 #include <QObject>
@@ -66,14 +65,13 @@ private:
     bool attach(AppPreferences*);void notifyViews();void notifyTurn();
     const bool m_owns_effects{true};
     std::shared_ptr<execution::WorkerQueue> m_effects;
-    std::shared_ptr<execution::OutcomeQueue> m_outcomes;
     guithread::Post m_post;
     std::shared_ptr<Native> m_native;
     std::shared_ptr<const Result> m_result;
     UiPreferencesValues m_defaults;
     std::map<quint64,QPointer<AppPreferences>> m_views;
     WriteStatus m_last_write_status;
-    quint64 m_next_view{0},m_notify_cursor{0},m_revision{0},m_operation_id{0};
+    quint64 m_next_view{0},m_revision{0},m_operation_id{0};
     size_t m_pending{0};bool m_ready{false},m_closed{false},m_notify_scheduled{false},m_notify_again{false};QString m_error;
 };
 /** Fixed-schema, per-view UI model; no Settings instance or executor. */

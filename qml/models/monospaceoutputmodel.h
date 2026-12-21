@@ -14,9 +14,9 @@
 #include <memory>
 #include <functional>
 
-/** Bounded UI model. Model roles are captured in small GUI turns;
- * text conversion, line/chunk snapshot and literal search run on Utility.
- * Worker notices contain no GUI payload and never dereference a QObject. */
+/** Bounded UI model. Snapshot sources (DebugLogModel, RpcOutputListModel) hand
+ * off an immutable snapshot in O(1) on GUI; text conversion, line wrapping,
+ * diffing, and literal search run on the utility worker. */
 class MonospaceOutputModel : public QAbstractListModel
 {
     Q_OBJECT
@@ -137,10 +137,8 @@ private:
     struct Search;
     void refresh();
     void startCapture();
-    void captureNext(const std::shared_ptr<Snapshot>& snapshot);
     void publish();
     void search(bool reset);
-    void stepSearch(const std::shared_ptr<Search>& search);
     void setMatchIndex(int index);
     void useCallbacks(Services callbacks, execution::OffGuiDelete off_gui_delete = {});
     QPointer<UiServices> m_display;

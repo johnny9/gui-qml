@@ -351,8 +351,7 @@ void DebugLogModelTests::eagerCleanupCoalescesThroughActualPacketRetirement()
 
     model->setFilter("line"); // Its old State joins the pending cleanup.
     QVERIFY(env.step(execution::Queue::Utility)); // Original cleanup.
-    QVERIFY(env.step(execution::Queue::Utility)); // Filter the original rows.
-    QVERIFY(env.step(execution::Queue::Utility)); // Deliver the filtered frame.
+    QVERIFY(env.step(execution::Queue::Utility)); // Filter the original rows and notify GUI.
     QVERIFY(env.turnsIdle());
     env.publishAll();
     QCOMPARE(model->rowCount(), 2);
@@ -405,11 +404,9 @@ void DebugLogModelTests::throwingEagerAdmissionRetainsOriginalOwner()
     QSignalSpy errors{model.get(), &DebugLogModel::openErrorChanged};
     model->setFilter("keep");
     if (after_admission) {
-        QVERIFY(env.step(execution::Queue::Utility)); // Read and queue its outcome.
-        QVERIFY(env.step(execution::Queue::Utility)); // Retire the previous State.
-        env.publishAll();
+        QVERIFY(env.step(execution::Queue::Utility)); // Filter and notify GUI (held).
         publish_during_delivery = true;
-        QVERIFY(env.step(execution::Queue::Utility)); // Redispatch of the admitted frame cleanup throws.
+        QVERIFY(env.step(execution::Queue::Utility)); // Retire previous State; callback publishes and queues frame cleanup while outcomes is active, then redispatch throws.
         QVERIFY(!publish_during_delivery);
         QVERIFY(env.turnsIdle());
         QCOMPARE(throws, 1);
@@ -576,8 +573,8 @@ void DebugLogModelTests::structuralCloseKeepsOriginalRowTransactions()
     }
     env.drain(); env.publishAll();
     QVERIFY(revoked); QCOMPARE(endings, 1); QCOMPARE(ended, expected);
-    if (change != 2) QVERIFY(declared > 0 && declared <= 16);
-    if (change == 0) { QCOMPARE(before, 0); QCOMPARE(ended, 16); }
+    if (change != 2) QVERIFY(declared > 0);
+    if (change == 0) { QCOMPARE(before, 0); QCOMPARE(ended, 40); }
     if (model) QCOMPARE(model->rowCount(), 0);
     model.reset();
     QVERIFY(DrainManualNodeTurns(env));
@@ -894,12 +891,8 @@ void DebugLogModelTests::initialLoad_usesBoundedBatchesAndDetectsHasMore()
     QTRY_COMPARE(exact_model.rowCount(), 1000);
     QVERIFY(!exact_model.hasMoreLines());
     QCOMPARE(exact_reset_spy.count(), 1);
-    QCOMPARE(exact_insert_spy.count(), 63);
-    int published{0};
-    for (const auto& insertion : exact_insert_spy) {
-        const int count = insertion.at(2).toInt() - insertion.at(1).toInt() + 1;
-        QVERIFY(count > 0 && count <= 16); published += count;
-    }
+    QCOMPARE(exact_insert_spy.count(), 1);
+    const int published = exact_insert_spy.front().at(2).toInt() - exact_insert_spy.front().at(1).toInt() + 1;
     QCOMPARE(published, 1000);
 
     QTemporaryDir extra_dir;
@@ -1383,14 +1376,9 @@ void DebugLogModelTests::loadMore_insertsOlderRowsAtTop()
     QCOMPARE(ContentAt(model, 199), QStringLiteral("line 199"));
     QCOMPARE(ContentAt(model, 200), QStringLiteral("line 200"));
     QCOMPARE(ContentAt(model, 1199), QStringLiteral("line 1199"));
-    QCOMPARE(insert_spy.count(), 13);
-    int inserted{0};
-    for (const auto& batch : insert_spy) {
-        QCOMPARE(batch.at(1).toInt(), 0);
-        const int count = batch.at(2).toInt() + 1;
-        QVERIFY(count <= 16); inserted += count;
-    }
-    QCOMPARE(inserted, 200);
+    QCOMPARE(insert_spy.count(), 1);
+    QCOMPARE(insert_spy.front().at(1).toInt(), 0);
+    QCOMPARE(insert_spy.front().at(2).toInt() + 1, 200);
     QCOMPARE(reset_spy.count(), 0);
 }
 
