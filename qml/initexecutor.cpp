@@ -168,6 +168,7 @@ QmlInitExecutor::QmlInitExecutor(interfaces::Node& node,
 
 QmlInitExecutor::~QmlInitExecutor()
 {
+    m_closed_requested = true;
     m_closed->store(true);
     if (auto state = std::exchange(m_state, {})) {
         state->node_queue->post([state] { state->closeSubscription(); });
@@ -178,6 +179,7 @@ QmlInitExecutor::~QmlInitExecutor()
 
 void QmlInitExecutor::close()
 {
+    m_closed_requested = true;
     m_closed->store(true);
     publishAcceptingRequests();
 }
@@ -349,7 +351,7 @@ void QmlInitExecutor::onInitialized(InitializationOutcome result)
     if (m_runaway_exception) return;
     const QPointer<QmlInitExecutor> observer{this};
     m_initialization = result;
-    const bool stopping_before = !acceptingRequests() || m_interrupt_requested || m_shutdown_requested;
+    const bool stopping_before = m_closed_requested || m_interrupt_requested || m_shutdown_requested;
     if (!stopping_before) {
         if (result.cancelled) {
             m_closed->store(true);

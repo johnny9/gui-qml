@@ -257,8 +257,7 @@ void Reader::schedule()
 
 void Reader::clearPayments()
 {
-    if (m_tracker.emptyPayments()) return;
-    execution::DropOffGui(m_opening->cleanupQueue(), m_tracker.takePayments());
+    m_tracker.clearPayments();
 }
 
 void Reader::plan()

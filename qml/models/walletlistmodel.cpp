@@ -27,6 +27,7 @@ WalletListModel::WalletListModel(interfaces::Node& node, execution::Executor& ex
 
 WalletListModel::~WalletListModel()
 {
+    m_destroying = true;
     close();
 }
 
@@ -36,8 +37,16 @@ void WalletListModel::close()
     m_pending_directory = false;
     m_refresh_task.close();
     m_queue->close();
-    m_rows.clear();
-    Q_EMIT stateChanged();
+    if (!m_rows.empty()) {
+        if (m_destroying) {
+            m_rows.clear();
+        } else {
+            beginResetModel();
+            m_rows.clear();
+            endResetModel();
+        }
+    }
+    if (!m_destroying) Q_EMIT stateChanged();
 }
 
 void WalletListModel::whenClosed(std::function<void()> done)

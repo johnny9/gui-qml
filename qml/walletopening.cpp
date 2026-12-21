@@ -78,8 +78,8 @@ Metadata Session::readMetadata(interfaces::Wallet& wallet, bool refresh_descript
         bool need_read{refresh_descriptors};
         {
             std::lock_guard lock{m_mutex};
+            cached = m_cached_descriptors;
             if (!m_cached_descriptors.loaded) need_read = true;
-            else if (!need_read) cached = m_cached_descriptors;
         }
         if (need_read) {
             if (const auto descriptors = m_preferences.descriptors(metadata.name)) {
@@ -89,6 +89,10 @@ Metadata Session::readMetadata(interfaces::Wallet& wallet, bool refresh_descript
                 cached.change_types = ActiveOutputTypes(*descriptors, /*internal=*/true);
                 cached.change_type_fallback = ChangeTypeFallback(cached.change_types, gArgs.IsArgSet("-changetype"));
                 cached.descriptor_exports = DescribeDescriptors(*descriptors);
+                std::lock_guard lock{m_mutex};
+                m_cached_descriptors = cached;
+            } else if (!cached.loaded) {
+                cached.loaded = true;
                 std::lock_guard lock{m_mutex};
                 m_cached_descriptors = cached;
             }

@@ -149,6 +149,7 @@ private:
     bool m_wallet_dir_loaded{false};
     bool m_pending_directory{false};
     bool m_stopping{false};
+    bool m_destroying{false};
 };
 
 #endif // BITCOIN_QML_MODELS_WALLETLISTMODEL_H

@@ -24,7 +24,8 @@ class ReceiveRequestOperation : public QObject
 public:
     enum class Error { None, Loading, Checking, Invalid, Missing, Changed, Paid, IdExhausted, NeedsUnlock,
                        Rejected, Closed, Persistence, LabelPersistence, Partial, Uncertain, Unsupported, AlreadySaved,
-                       IncorrectPassphrase, AddressCreation, ReservationPersistence, PreferencePersistence };
+                       IncorrectPassphrase, AddressCreation, ReservationPersistence, PreferencePersistence,
+                       TypeUnavailable };
     Q_ENUM(Error)
     explicit ReceiveRequestOperation(QObject* parent = nullptr) : QObject(parent) {}
     void start(const std::shared_ptr<walletrequests::Store>& store, walletrequests::Command command,
@@ -35,10 +36,36 @@ public:
     bool labelSaved() const { return m_result && m_result->label_saved; }
     QString requestId() const { return m_result && m_result->id > 0 ? QString::number(m_result->id) : QString{}; }
     Error error() const {
+        if (!m_result) return Error::None;
+        using Code = walletrequests::Error;
         // Compatibility consumers keep their prompt category. The typed
         // receive owner exposes the exact locked-attempt failure separately.
-        return m_result && m_result->error == walletrequests::Error::LockedAttemptFailed ? Error::NeedsUnlock
-            : m_result ? static_cast<Error>(m_result->error) : Error::None;
+        switch (m_result->error) {
+        case Code::None: return Error::None;
+        case Code::Loading: return Error::Loading;
+        case Code::Checking: return Error::Checking;
+        case Code::Invalid: return Error::Invalid;
+        case Code::Missing: return Error::Missing;
+        case Code::Changed: return Error::Changed;
+        case Code::Paid: return Error::Paid;
+        case Code::IdExhausted: return Error::IdExhausted;
+        case Code::NeedsUnlock:
+        case Code::LockedAttemptFailed: return Error::NeedsUnlock;
+        case Code::Rejected: return Error::Rejected;
+        case Code::Closed: return Error::Closed;
+        case Code::Persistence: return Error::Persistence;
+        case Code::LabelPersistence: return Error::LabelPersistence;
+        case Code::Partial: return Error::Partial;
+        case Code::Uncertain: return Error::Uncertain;
+        case Code::Unsupported: return Error::Unsupported;
+        case Code::AlreadySaved: return Error::AlreadySaved;
+        case Code::IncorrectPassphrase: return Error::IncorrectPassphrase;
+        case Code::AddressCreation: return Error::AddressCreation;
+        case Code::ReservationPersistence: return Error::ReservationPersistence;
+        case Code::PreferencePersistence: return Error::PreferencePersistence;
+        case Code::TypeUnavailable: return Error::TypeUnavailable;
+        }
+        return Error::Uncertain;
     }
     QString errorText() const;
     bool addressReady() const { return m_result && m_result->address && m_result->address->persisted && (error() == Error::None || error() == Error::PreferencePersistence); }

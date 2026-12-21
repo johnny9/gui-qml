@@ -396,6 +396,7 @@ RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& ex
 
 RpcConsoleModel::~RpcConsoleModel()
 {
+    m_destroying = true;
     beginShutdown();
 }
 
@@ -723,7 +724,7 @@ void RpcConsoleModel::close()
     if (m_command_task) m_command_task->close();
     if (m_stop_task) m_stop_task->close();
     if (m_metadata_task) m_metadata_task->close();
-    cleanupOutput(m_output_model.releaseRows(false));
+    cleanupOutput(m_output_model.releaseRows(!m_destroying));
     m_available_commands.clear();
     m_history.clear();
     m_history_contexts.clear();

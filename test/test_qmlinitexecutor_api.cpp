@@ -315,6 +315,7 @@ private Q_SLOTS:
     void destructorCleansUpOnWorker();
     void initializeEmitsResultAndRunsOffMainThread();
     void initializeEmitsUnsuccessfulResult();
+    void startupFailureReachesStartupFailedPhaseAndPublishesAcceptingRequests();
     void initializeReportsShutdownRequest();
     void initializeEmitsRunawayExceptionOnFailure();
     void fatalInitializationRejectsPendingAndLaterShutdown();
@@ -399,6 +400,30 @@ void QmlInitExecutorApiTests::initializeEmitsUnsuccessfulResult()
     QCOMPARE(initialize_spy.count(), 1);
     QVERIFY(!initialize_spy.takeFirst().at(0).toBool());
     QCOMPARE(runaway_spy.count(), 0);
+}
+
+void QmlInitExecutorApiTests::startupFailureReachesStartupFailedPhaseAndPublishesAcceptingRequests()
+{
+    PassiveStartupNode node;
+    node.is_initial_block_download_fn = [] { return false; };
+    node.shutdown_requested_fn = [] { return false; };
+    node.app_init_main_fn = [](interfaces::BlockAndHeaderTipInfo*) { return false; };
+    node.ExpectNoCalls(node.calls.isInitialBlockDownload);
+    const auto drain_retired = qScopeGuard([this] { DrainRetiredExecutors(); });
+    QmlInitExecutor executor{node, m_executor};
+    QSignalSpy initialize_spy(&executor, &QmlInitExecutor::initializeResult);
+    QSignalSpy accepting_spy(&executor, &QmlInitExecutor::acceptingRequestsChanged);
+    QSignalSpy phase_spy(&executor, &QmlInitExecutor::phaseChanged);
+    QVERIFY(executor.acceptingRequests());
+    executor.initialize();
+
+    QVERIFY(!initialize_spy.isEmpty() || initialize_spy.wait(SIGNAL_TIMEOUT));
+    QCOMPARE(initialize_spy.count(), 1);
+    QVERIFY(!initialize_spy.takeFirst().at(0).toBool());
+    QCOMPARE(executor.phase(), nodelifecycle::Phase::StartupFailed);
+    QVERIFY(!executor.acceptingRequests());
+    QCOMPARE(accepting_spy.count(), 1);
+    QVERIFY(phase_spy.count() >= 2);
 }
 
 void QmlInitExecutorApiTests::fatalInitializationRejectsPendingAndLaterShutdown()

@@ -279,61 +279,11 @@ struct Services {
     template <typename Work, typename Done, typename Failed>
     execution::SubmitResult run(Work work, Done done, Failed failed) const
     {
-        using Result = std::invoke_result_t<Work&>;
-        if constexpr (std::is_void_v<Result>) {
-            struct State {
-                std::optional<Work> work;
-                Done done;
-                Failed failed;
-                std::exception_ptr error;
-            };
-            auto state = std::make_shared<State>(State{std::move(work), std::move(done), std::move(failed), {}});
-            return postCoreWork(
-                [state] {
-                    try { (*state->work)(); } catch (...) { state->error = std::current_exception(); }
-                    state->work.reset();
-                },
-                [state] {
-                    if (state->error) {
-                        if constexpr (requires(const Failed& f) { static_cast<bool>(f); }) {
-                            if (state->failed) state->failed(state->error);
-                        } else {
-                            state->failed(state->error);
-                        }
-                    } else {
-                        if constexpr (requires(const Done& f) { static_cast<bool>(f); }) {
-                            if (state->done) state->done();
-                        } else {
-                            state->done();
-                        }
-                    }
-                });
-        } else {
-            struct State {
-                std::optional<Work> work;
-                Done done;
-                Failed failed;
-                std::optional<Result> value;
-                std::exception_ptr error;
-            };
-            auto state = std::make_shared<State>(State{std::move(work), std::move(done), std::move(failed), {}, {}});
-            return postCoreWork(
-                [state] {
-                    try { state->value.emplace((*state->work)()); } catch (...) { state->error = std::current_exception(); }
-                    state->work.reset();
-                },
-                [state] {
-                    if (state->error) {
-                        if constexpr (requires(const Failed& f) { static_cast<bool>(f); }) {
-                            if (state->failed) state->failed(state->error);
-                        } else {
-                            state->failed(state->error);
-                        }
-                    } else if (state->value) {
-                        state->done(std::move(*state->value));
-                    }
-                });
-        }
+        return execution::RunOnPair(
+            [this](std::function<void()> core_work, std::function<void()> deliver) {
+                return postCoreWork(std::move(core_work), std::move(deliver));
+            },
+            std::move(work), std::move(done), std::move(failed));
     }
 };
 // Common value/effect contract. Creation and restore/migration remain separate

@@ -65,12 +65,14 @@ Q_SIGNALS:
 private:
     friend class AppPreferences;
     struct Result;
+    struct FileSnapshot;
     using Mutation = std::function<void(UiPreferencesValues&)>;
 
     bool write(QStringList keys, Mutation mutation);
     bool rejectWrite(QString error);
+    void refreshFromWatch();
     void finishRefresh();
-    void load();
+    void load(bool skip_if_unchanged = false, bool check_external = false);
     bool submit(quint64 operation_id, bool is_write, std::function<void(Result&)> effect);
     void failed(quint64 operation_id, bool is_write, bool start_rejected = false);
     void publish(Result result, quint64 operation_id);
@@ -79,16 +81,14 @@ private:
     std::shared_ptr<execution::WorkerQueue> m_effects;
     guithread::Post m_post;
     std::shared_ptr<UiPreferencesNamespace> m_identity;
+    std::shared_ptr<FileSnapshot> m_file_snapshot;
     UiPreferencesValues m_values;
-    preferences::Watch m_watch{[this] {
-        refresh();
-        if (!m_closed) Q_EMIT externalPreferencesChanged();
-    }};
+    preferences::Watch m_watch{[this] { refreshFromWatch(); }};
     quint64 m_next_id{0};
     quint64 m_applied_id{0};
     quint64 m_write_count{0};
     size_t m_pending{0};
-    bool m_ready{false}, m_closed{false}, m_refresh_requested{false}, m_loading{false};
+    bool m_ready{false}, m_closed{false}, m_refresh_requested{false}, m_watch_refresh_requested{false}, m_loading{false};
     QString m_error;
 };
 

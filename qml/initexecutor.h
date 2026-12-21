@@ -99,6 +99,7 @@ private:
     nodelifecycle::Phase m_phase{nodelifecycle::Phase::Constructed};
     std::optional<InitializationOutcome> m_initialization;
     bool m_initialize_requested{false};
+    bool m_closed_requested{false};
     bool m_interrupt_requested{false};
     bool m_interrupted{false};
     bool m_shutdown_requested{false};

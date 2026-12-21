@@ -194,6 +194,7 @@ private:
     quint64 m_output_generation{1};
 
     bool m_stopping{false};
+    bool m_destroying{false};
     bool m_shutdown_started{false};
     bool m_drained{false};
 

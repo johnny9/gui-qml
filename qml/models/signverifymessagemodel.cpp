@@ -215,10 +215,16 @@ quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, sec
         return 0;
     }
     if (!m_opening->available() || !m_sign_task) return 0;
+    const auto previous_id = m_sign_id;
     const auto id = m_sign_id + 1;
     auto request = std::make_shared<walletmessage::SignRequest>(
         walletmessage::SignRequest{m_sign_address, m_sign_message, std::move(passphrase), std::move(captured)});
+    const QPointer<SignVerifyMessageModel> observer{this};
     m_sign_discarded = false;
+    m_sign_id = id;
+    m_signing_state = SigningPending;
+    m_signing_error.clear();
+    m_signing_needs_unlock = false;
     if (!m_sign_task->tryRun(
             [opening = m_opening, request]() -> walletmessage::SignResult {
                 try {
@@ -234,6 +240,8 @@ quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, sec
             [this](walletmessage::SignResult result) {
                 publishSigning(std::move(result));
             })) {
+        if (!observer) return 0;
+        m_sign_id = previous_id;
         m_signing_state = SigningFailed;
         m_signature.clear();
         m_signing_needs_unlock = false;
@@ -241,11 +249,9 @@ quint64 SignVerifyMessageModel::sign(std::optional<SecureString> passphrase, sec
         notifySigning();
         return 0;
     }
-    m_sign_id = id;
-    m_signing_state = SigningPending;
-    m_signing_error.clear();
-    m_signing_needs_unlock = false;
-    notifySigning();
+    if (observer && m_sign_id == id && m_signing_state == SigningPending) {
+        notifySigning();
+    }
     return id;
 }
 

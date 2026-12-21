@@ -139,11 +139,11 @@ bool WalletNamesController::openLocation(WalletModel* wallet)
     m_location_wallet = wallet;
     m_location_error.clear();
     m_location_task = std::make_unique<execution::AsyncTask>(
-        opening->actionPost(), std::function<void()>{}, m_services.post);
+        opening->readPost(), std::function<void()>{}, m_services.post);
     const QPointer<WalletNamesController> guard{this};
     const bool started = m_location_task->tryRun(
-        [opening, name, node = m_services.node] {
-            return opening->withWallet([name, node](interfaces::Wallet&) {
+        [opening, name, node = m_services.node]() -> std::optional<LocationResult> {
+            return opening->readOnStrand([name, node](interfaces::Wallet&) {
                 LocationResult value;
                 QFileInfo path{name.isEmpty() ? QString::fromStdString(node->walletLoader().getWalletDir()) : name};
                 if (!path.isAbsolute()) path = QFileInfo{QDir{QString::fromStdString(node->walletLoader().getWalletDir())}.filePath(name)};
@@ -152,7 +152,7 @@ bool WalletNamesController::openLocation(WalletModel* wallet)
                 return value;
             });
         },
-        [guard](LocationResult result) {
+        [guard](std::optional<LocationResult> result) {
             if (guard) guard->publishLocation(std::move(result));
         },
         [guard](std::exception_ptr) {

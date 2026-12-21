@@ -171,6 +171,7 @@ private Q_SLOTS:
     void manualStopFencesReadAndPublication();
     void catalogRetirementWaitsForRunningDirectoryRead();
     void exactFacadeRoleSurvivesOldFacadeDestruction();
+    void closeEmitsModelResetWhenNonEmpty();
 };
 
 void WalletListModelTests::init()
@@ -730,8 +731,9 @@ void WalletListModelTests::manualCatalogOwnsPhasesAndRetainsPriorRows()
     if (scenario == 3) {
         environment.drain();
         const auto notices = changed.size(); model.close();
-        QCOMPARE(reset.size(), resets); QCOMPARE(changed.size(), notices);
-        environment.publishAll(); QCOMPARE(reset.size(), resets); QCOMPARE(changed.size(), notices);
+        QCOMPARE(reset.size(), resets + 1); QCOMPARE(changed.size(), notices);
+        QVERIFY(!stable.isValid());
+        environment.publishAll(); QCOMPARE(reset.size(), resets + 1); QCOMPARE(changed.size(), notices);
     } else {
         environment.drain();
         environment.publishAll();
@@ -1105,6 +1107,26 @@ void WalletListModelTests::exactFacadeRoleSurvivesOldFacadeDestruction()
     QCOMPARE(model.data(model.index(0), WalletListModel::OpenWalletRole).value<WalletModel*>(), nullptr);
     QCOMPARE(changed.size(), 2); QCOMPARE(loader.reads.load(), 1);
     QVERIFY(environment.dispose(model));
+}
+
+void WalletListModelTests::closeEmitsModelResetWhenNonEmpty()
+{
+    CatalogExecution environment;
+    MockNode node; FakeWalletLoader loader;
+    loader.wallet_dir_entries = {{"alpha", "sqlite"}, {"beta", "sqlite"}};
+    node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
+    WalletListModel model{node, environment.executor, environment.post()};
+    model.refresh();
+    environment.settle();
+    QCOMPARE(model.rowCount(), 2);
+
+    QSignalSpy about_to_reset{&model, &QAbstractItemModel::modelAboutToBeReset};
+    QSignalSpy reset{&model, &QAbstractItemModel::modelReset};
+    model.close();
+    QCOMPARE(about_to_reset.count(), 1);
+    QCOMPARE(reset.count(), 1);
+    QCOMPARE(model.rowCount(), 0);
+    environment.settle();
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

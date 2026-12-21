@@ -11,6 +11,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace execution {
@@ -46,6 +48,28 @@ private:
     bool m_closed{false};
 };
 
+namespace detail {
+template <typename T>
+bool IsEmptyForDrop(const T& value)
+{
+    if constexpr (std::is_pointer_v<T> || requires(const T& v) { static_cast<bool>(v); }) {
+        return !value;
+    } else if constexpr (requires(const T& v) { v.empty(); }) {
+        return value.empty();
+    } else if constexpr (requires(const T& v) { v.isEmpty(); }) {
+        return value.isEmpty();
+    } else {
+        return false;
+    }
+}
+
+template <typename... Ts>
+bool IsEmptyForDrop(const std::tuple<Ts...>& value)
+{
+    return std::apply([](const auto&... elems) { return (... && IsEmptyForDrop(elems)); }, value);
+}
+} // namespace detail
+
 // Best-effort fire-and-forget drop onto a Pool WorkerQueue for genuinely large
 // unbounded buffers/snapshots (logs, console rows, activity/coin snapshots,
 // large PSBTs/images). Never reserves slots or calls std::terminate(); if the
@@ -53,13 +77,7 @@ private:
 template <typename T>
 void DropOffGui(const std::shared_ptr<WorkerQueue>& pool, T value)
 {
-    if constexpr (std::is_pointer_v<T> || requires(const T& v) { static_cast<bool>(v); }) {
-        if (!value) return;
-    } else if constexpr (requires(const T& v) { v.empty(); }) {
-        if (value.empty()) return;
-    } else if constexpr (requires(const T& v) { v.isEmpty(); }) {
-        if (value.isEmpty()) return;
-    }
+    if (detail::IsEmptyForDrop(value)) return;
     if (!pool) return;
     auto box = std::make_shared<T>(std::move(value));
     pool->post([box = std::move(box)]() mutable { box.reset(); });

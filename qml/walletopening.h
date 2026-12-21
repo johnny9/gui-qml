@@ -295,38 +295,11 @@ private:
     template <typename Work, typename Done>
     execution::SubmitResult submitCore(Work work, Done done, std::function<void(std::exception_ptr)> failed)
     {
-        using Result = std::invoke_result_t<Work&>;
-        using Stored = std::conditional_t<std::is_void_v<Result>, std::monostate, Result>;
-        struct State {
-            std::optional<Work> work;
-            Done done;
-            std::function<void(std::exception_ptr)> failed;
-            std::optional<Stored> value;
-            std::exception_ptr error;
-        };
-        auto state = std::make_shared<State>(State{std::move(work), std::move(done), std::move(failed), {}, {}});
-        return postCoreWork(
-            [state] {
-                try {
-                    if constexpr (std::is_void_v<Result>) {
-                        (*state->work)();
-                        state->value.emplace();
-                    } else {
-                        state->value.emplace((*state->work)());
-                    }
-                } catch (...) {
-                    state->error = std::current_exception();
-                }
-                state->work.reset();
+        return execution::RunOnPair(
+            [this](std::function<void()> run, std::function<void()> deliver) {
+                return postCoreWork(std::move(run), std::move(deliver));
             },
-            [state] {
-                if (state->error) {
-                    if (state->failed) state->failed(state->error);
-                } else if (state->value) {
-                    if constexpr (std::is_void_v<Result>) state->done();
-                    else state->done(std::move(*state->value));
-                }
-            });
+            std::move(work), std::move(done), std::move(failed));
     }
     Start startWith(const std::function<void(Resources&)>& acquire);
     void enqueueEvent(int kind, const Txid& txid = {}, ChangeType change = CT_UPDATED);

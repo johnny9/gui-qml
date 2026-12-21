@@ -95,6 +95,7 @@ private Q_SLOTS:
     void legacyGeometryReadbackPreservesOnlyRepresentableValues_data();
     void legacyGeometryReadbackPreservesOnlyRepresentableValues();
     void manualOlderReadFailureCannotReplaceNewerConfirmedWrite();
+    void selfWriteDoesNotEmitExternalPreferencesChanged();
 };
 
 void UiPreferencesTests::rejectedRefreshDoesNotReenterOrRetryItsFailure()
@@ -1434,6 +1435,43 @@ void UiPreferencesTests::manualOlderReadFailureCannotReplaceNewerConfirmedWrite(
     QVERIFY(store.error().isEmpty());
     QSettings persisted{path, QSettings::IniFormat};
     QVERIFY(!persisted.value("dark").toBool());
+}
+
+void UiPreferencesTests::selfWriteDoesNotEmitExternalPreferencesChanged()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto path = directory.filePath("self-write.ini");
+    execution::Executor executor{execution::Executor::Config{}};
+    UiPreferencesStore store{&executor, execution::WorkerKind::Pool, guithread::QueuedPost(), File(path)};
+    QSignalSpy external_notices{&store, &UiPreferencesStore::externalPreferencesChanged};
+    AppPreferences view;
+    view.configure(&store);
+    store.start();
+    QTRY_VERIFY(store.ready());
+
+    // Self-writes trigger QFileSystemWatcher notifications on the same file,
+    // which must not emit externalPreferencesChanged().
+    view.set_dark(true);
+    QTRY_VERIFY(!store.pending());
+    view.set_dark(false);
+    QTRY_VERIFY(!store.pending());
+    QTest::qWait(100);
+    QCOMPARE(external_notices.count(), 0);
+
+    // An independent external writer modifying the file must still emit it.
+    {
+        QSettings external{path, QSettings::IniFormat};
+        external.setValue("dark", true);
+        external.sync();
+    }
+    QTRY_VERIFY(view.dark());
+    QTRY_VERIFY(external_notices.count() >= 1);
+
+    bool drained{false};
+    store.whenDrained([&] { drained = true; });
+    QTRY_VERIFY(drained);
+    executor.stopAndJoin();
 }
 
 #ifdef BITCOINQML_NO_TEST_MAIN

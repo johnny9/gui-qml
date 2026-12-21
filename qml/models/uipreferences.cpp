@@ -6,6 +6,7 @@
 #include <qml/windowgeometry.h>
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QGuiApplication>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -61,6 +62,14 @@ std::unique_ptr<QSettings> Open(const UiPreferencesNamespace& id)
 {
     if (!id.file.isEmpty()) return std::make_unique<QSettings>(id.file, QSettings::IniFormat);
     return std::make_unique<QSettings>(id.format, id.scope, id.organization, id.application);
+}
+
+std::optional<QByteArray> ReadFileBytes(const QString& path)
+{
+    if (path.isEmpty()) return std::nullopt;
+    QFile file{path};
+    if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+    return file.readAll();
 }
 
 UiPreferencesValues Read(QSettings& settings)
@@ -141,6 +150,13 @@ struct UiPreferencesStore::Result {
     preferences::WatchPaths watch;
     QString error;
     bool loaded{false};
+    bool unchanged{false};
+    bool external_change{false};
+};
+
+struct UiPreferencesStore::FileSnapshot {
+    bool valid{false};
+    std::optional<QByteArray> bytes;
 };
 
 UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution::WorkerKind queue_kind,
@@ -154,7 +170,8 @@ UiPreferencesStore::UiPreferencesStore(execution::Executor* executor, execution:
                            ? std::make_shared<execution::WorkerQueue>(executor->makeQueue(queue_kind))
                            : throw std::invalid_argument("UI preferences require the shared application executor"))),
       m_post(guithread::ReliablePost(std::move(post))),
-      m_identity(std::make_shared<UiPreferencesNamespace>(std::move(id)))
+      m_identity(std::make_shared<UiPreferencesNamespace>(std::move(id))),
+      m_file_snapshot(std::make_shared<FileSnapshot>())
 {
 }
 
@@ -164,6 +181,7 @@ void UiPreferencesStore::start()
 {
     if (!m_closed && !m_ready && !m_pending) {
         m_refresh_requested = false;
+        m_watch_refresh_requested = false;
         load();
     }
 }
@@ -172,6 +190,7 @@ void UiPreferencesStore::retry()
 {
     if (!m_closed && !m_pending) {
         m_refresh_requested = false;
+        m_watch_refresh_requested = false;
         load();
     }
 }
@@ -183,14 +202,22 @@ void UiPreferencesStore::refresh()
     finishRefresh();
 }
 
-void UiPreferencesStore::finishRefresh()
+void UiPreferencesStore::refreshFromWatch()
 {
-    if (m_closed || m_pending || m_loading || !m_refresh_requested) return;
-    m_refresh_requested = false;
-    load();
+    if (m_closed) return;
+    m_watch_refresh_requested = true;
+    finishRefresh();
 }
 
-void UiPreferencesStore::load()
+void UiPreferencesStore::finishRefresh()
+{
+    if (m_closed || m_pending || m_loading || (!m_refresh_requested && !m_watch_refresh_requested)) return;
+    const bool explicit_refresh = std::exchange(m_refresh_requested, false);
+    const bool check_external = std::exchange(m_watch_refresh_requested, false);
+    load(/*skip_if_unchanged=*/check_external && !explicit_refresh, check_external);
+}
+
+void UiPreferencesStore::load(bool skip_if_unchanged, bool check_external)
 {
     if (m_loading) return;
     m_loading = true;
@@ -198,14 +225,25 @@ void UiPreferencesStore::load()
     const auto loading = qScopeGuard([observer] { if (observer) observer->m_loading = false; });
     const auto operation_id = ++m_next_id;
     ++m_pending;
-    const bool accepted = submit(operation_id, /*is_write=*/false, [identity = m_identity](Result& result) {
-        auto settings = Open(*identity);
-        settings->sync();
-        if (settings->status() != QSettings::NoError) throw std::runtime_error("Unable to read UI preferences");
-        result.values = Read(*settings);
-        result.watch = preferences::Paths(*settings);
-        result.loaded = true;
-    });
+    const bool accepted = submit(operation_id, /*is_write=*/false,
+        [identity = m_identity, snapshot = m_file_snapshot, skip_if_unchanged, check_external](Result& result) {
+            auto settings = Open(*identity);
+            const auto current_bytes = ReadFileBytes(settings->fileName());
+            const bool file_changed = !snapshot->valid || current_bytes != snapshot->bytes;
+            if (skip_if_unchanged && !file_changed) {
+                result.unchanged = true;
+                result.loaded = true;
+                return;
+            }
+            settings->sync();
+            if (settings->status() != QSettings::NoError) throw std::runtime_error("Unable to read UI preferences");
+            result.values = Read(*settings);
+            result.watch = preferences::Paths(*settings);
+            result.loaded = true;
+            result.external_change = check_external && file_changed;
+            snapshot->valid = true;
+            snapshot->bytes = ReadFileBytes(settings->fileName());
+        });
     if (observer && !m_closed && (accepted || m_ready)) Q_EMIT stateChanged();
 }
 
@@ -216,7 +254,7 @@ bool UiPreferencesStore::write(QStringList keys, Mutation mutation)
     ++m_pending;
     const QPointer<UiPreferencesStore> observer{this};
     const bool accepted = submit(operation_id, /*is_write=*/true,
-        [identity = m_identity, keys = std::move(keys), mutation = std::move(mutation)](Result& result) {
+        [identity = m_identity, snapshot = m_file_snapshot, keys = std::move(keys), mutation = std::move(mutation)](Result& result) {
             auto settings = Open(*identity);
             settings->sync();
             if (settings->status() != QSettings::NoError) throw std::runtime_error("Unable to read UI preferences before saving");
@@ -233,6 +271,8 @@ bool UiPreferencesStore::write(QStringList keys, Mutation mutation)
             }
             result.watch = preferences::Paths(*settings);
             result.loaded = true;
+            snapshot->valid = true;
+            snapshot->bytes = ReadFileBytes(settings->fileName());
         });
     if (accepted) ++m_write_count;
     if (observer && !m_closed) Q_EMIT stateChanged();
@@ -285,7 +325,8 @@ void UiPreferencesStore::failed(quint64 operation_id, bool is_write, bool start_
 void UiPreferencesStore::publish(Result result, quint64 operation_id)
 {
     if (m_pending > 0) --m_pending;
-    if (operation_id >= m_applied_id) {
+    const bool emit_external = result.external_change;
+    if (!result.unchanged && operation_id >= m_applied_id) {
         m_applied_id = operation_id;
         m_values = std::move(result.values);
         m_ready = result.loaded;
@@ -294,6 +335,7 @@ void UiPreferencesStore::publish(Result result, quint64 operation_id)
     }
     const QPointer<UiPreferencesStore> guard{this};
     if (guard && !m_closed) Q_EMIT stateChanged();
+    if (guard && !m_closed && emit_external) Q_EMIT externalPreferencesChanged();
     if (guard && !m_closed) finishRefresh();
 }
 

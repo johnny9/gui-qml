@@ -158,7 +158,7 @@ void RequestImageExportOperation::onRead(requestshare::Source source)
         [render, payload, hold] { return render(payload); },
         [this](QImage image) { onRendered(std::move(image)); },
         [this](std::exception_ptr) {
-            if (!m_result.present) finish(RequestImageExportError::Rejected);
+            if (!m_result.present) finish(m_cancelled ? RequestImageExportError::Cancelled : RequestImageExportError::Rejected);
         });
     if (!started && observer && !m_result.present) finish(RequestImageExportError::Rejected);
 }
@@ -215,7 +215,7 @@ bool RequestImageExportOperation::choose(const QUrl& destination)
         [inspect, destination, hold] { return inspect(destination); },
         [this](backup::Proposal proposal) { onInspected(std::move(proposal)); },
         [this](std::exception_ptr) {
-            if (!m_result.present) finish(RequestImageExportError::Rejected);
+            if (!m_result.present) finish(m_cancelled ? RequestImageExportError::Cancelled : RequestImageExportError::Rejected);
         });
     if (!started) {
         finish(RequestImageExportError::Rejected);

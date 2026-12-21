@@ -1232,6 +1232,25 @@ private Q_SLOTS:
         QCOMPARE(released, 1);
         QVERIFY(env.quiescent());
     }
+    void dropOffGuiSkipsEmptyTupleWithoutPosting()
+    {
+        using namespace execution;
+        ManualExecutor env;
+        const auto queue = std::make_shared<WorkerQueue>(env.executor().makeQueue(WorkerKind::Pool));
+        const auto before = env.submissions(WorkerKind::Pool);
+        DropOffGui(queue, std::tuple{std::shared_ptr<int>{}, std::vector<int>{}, std::optional<int>{}});
+        QCOMPARE(env.submissions(WorkerKind::Pool), before);
+        QVERIFY(env.quiescent());
+
+        bool destroyed{false};
+        struct Flag { bool& hit; ~Flag() { hit = true; } };
+        DropOffGui(queue, std::tuple{std::shared_ptr<int>{}, std::make_shared<Flag>(destroyed)});
+        QCOMPARE(env.submissions(WorkerKind::Pool), before + 1);
+        QVERIFY(!destroyed);
+        env.drain();
+        QVERIFY(destroyed);
+        QVERIFY(env.quiescent());
+    }
 };
 
 BITCOINQML_REGISTER_QT_TEST(ExecutionTests)

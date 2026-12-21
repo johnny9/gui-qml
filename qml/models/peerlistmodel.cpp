@@ -132,7 +132,15 @@ void PeerListModel::close()
     if (m_timer) m_timer->stop();
     if (m_read_task) m_read_task->close();
     m_details.clear();
-    m_rows.clear();
+    if (!m_rows.empty()) {
+        if (m_destroying) {
+            m_rows.clear();
+        } else {
+            beginResetModel();
+            m_rows.clear();
+            endResetModel();
+        }
+    }
     if (!m_destroying) Q_EMIT commandsChanged();
 }
 

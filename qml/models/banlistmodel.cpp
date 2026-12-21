@@ -43,6 +43,7 @@ BanListModel::BanListModel(interfaces::Node& node, QObject* parent, bool backend
     }
     connect(this, &QAbstractItemModel::rowsInserted, this, &BanListModel::countChanged);
     connect(this, &QAbstractItemModel::rowsRemoved, this, &BanListModel::countChanged);
+    connect(this, &QAbstractItemModel::modelReset, this, &BanListModel::countChanged);
 }
 
 BanListModel::~BanListModel()
@@ -56,7 +57,15 @@ void BanListModel::close()
     if (std::exchange(m_stopping, true)) return;
     if (m_read_task) m_read_task->close();
     if (m_unban_task) m_unban_task->close();
-    m_rows.clear();
+    if (!m_rows.empty()) {
+        if (m_destroying) {
+            m_rows.clear();
+        } else {
+            beginResetModel();
+            m_rows.clear();
+            endResetModel();
+        }
+    }
 }
 
 void BanListModel::beginShutdown() { close(); }

@@ -162,14 +162,20 @@ struct NodeModel::Notifications : std::enable_shared_from_this<Notifications> {
             std::move(details),
             answer,
         };
-        const QPointer<NodeModel> observer{target};
         try {
-            post([observer, prompt = std::move(prompt)]() mutable {
-                if (!observer || observer->m_closed || observer->m_workers_stopping || observer->m_shutdown_requested) {
+            post([target, state = shared_from_this(), prompt = std::move(prompt)]() mutable {
+                {
+                    std::lock_guard lock{state->mutex};
+                    if (state->receiver != target) {
+                        if (prompt.answer) prompt.answer->cancel();
+                        return;
+                    }
+                }
+                if (target->m_closed || target->m_workers_stopping || target->m_shutdown_requested) {
                     if (prompt.answer) prompt.answer->cancel();
                     return;
                 }
-                observer->enqueueRuntimePrompt(std::move(prompt));
+                target->enqueueRuntimePrompt(std::move(prompt));
             });
         } catch (...) {
             if (answer) answer->cancel();
