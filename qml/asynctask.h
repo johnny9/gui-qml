@@ -200,13 +200,13 @@ private:
                 if (error) {
                     fail(error);
                 } else if constexpr (std::is_void_v<Result>) {
-                    if constexpr (std::is_convertible_v<std::decay_t<Done>, bool>) {
+                    if constexpr (requires(const Done& f) { static_cast<bool>(f); }) {
                         if (done) done();
                     } else {
                         done();
                     }
                 } else if (value) {
-                    if constexpr (std::is_convertible_v<std::decay_t<Done>, bool>) {
+                    if constexpr (requires(const Done& f) { static_cast<bool>(f); }) {
                         if (done) done(std::move(*value));
                     } else {
                         done(std::move(*value));
@@ -216,7 +216,7 @@ private:
 
             void fail(std::exception_ptr err) override
             {
-                if constexpr (std::is_convertible_v<std::decay_t<Failed>, bool>) {
+                if constexpr (requires(const Failed& f) { static_cast<bool>(f); }) {
                     if (failed) failed(std::move(err));
                 } else {
                     failed(std::move(err));

@@ -69,7 +69,6 @@ void PsbtQmlModel::configureSession(std::shared_ptr<walletopening::Session> open
 void PsbtQmlModel::setFeeServices(psbtfee::Services services)
 {
     closeDocumentOwner();
-    closeSummaryQuery();
     m_services = std::move(services);
     m_services.post = guithread::ReliablePost(std::move(m_services.post));
 }
@@ -88,9 +87,6 @@ void PsbtQmlModel::setNode(interfaces::Node* node)
     m_services.policy = {}; // A replacement Node needs a newly composed read callback.
     closeDocumentOwner();
     ++m_generation; // Late results from the old public Node context cannot publish.
-    // Keep the immutable summary, but replace the query whose notifier owns
-    // the closed generation before starting another page request.
-    closeSummaryQuery();
     if (!busy() && m_snapshot && !m_closed) refreshState();
 }
 void PsbtQmlModel::close()
@@ -111,20 +107,9 @@ void PsbtQmlModel::detachWallet()
     ++m_generation;
     Q_EMIT changed();
 }
-void PsbtQmlModel::closeSummaryQuery()
-{
-    if (m_summary_task) m_summary_task->close();
-    m_summary_task.reset();
-    m_summary_pending = false;
-}
 void PsbtQmlModel::releaseSnapshot()
 {
-    closeSummaryQuery();
     m_snapshot.reset();
-    m_summary_window.clear();
-    m_summary_offset = 0;
-    m_summary_size = 128;
-    m_summary_error.clear();
     m_snapshot_hold.reset();
 }
 void PsbtQmlModel::releaseQuarantine()
@@ -168,102 +153,6 @@ QString PsbtQmlModel::error() const {
 }
 bool PsbtQmlModel::submitted() const { if (!m_submission_status) return m_submitted; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready && m_submission_status->submitted; }
 QString PsbtQmlModel::submittedTxid() const { if (!m_submission_status) return m_submitted_txid; std::lock_guard lock{m_submission_status->mutex}; return m_submission_status->ready ? m_submission_status->txid : m_submitted_txid; }
-void PsbtQmlModel::prepareSummaryPaging()
-{
-    m_summary_window = m_snapshot ? m_snapshot->initial_summary_page.rows : QStringList{};
-    m_summary_offset = m_snapshot ? m_snapshot->initial_summary_page.offset : 0;
-    m_summary_size = 128;
-    m_summary_pending = false;
-    m_summary_error = m_snapshot ? m_snapshot->initial_summary_page.error : QString{};
-}
-
-void PsbtQmlModel::ensureSummaryTask()
-{
-    if (m_summary_task) return;
-    if (m_opening) {
-        auto opening = m_opening;
-        m_summary_task = std::make_unique<execution::AsyncTask>(
-            [opening = std::move(opening)](std::function<void()> fn) {
-                return opening->updatesOpen() && opening->utilityQueue()->post(std::move(fn));
-            },
-            std::function<void()>{},
-            m_services.post);
-    } else if (m_services.utility) {
-        auto utility = m_services.utility;
-        m_summary_task = std::make_unique<execution::AsyncTask>(
-            [utility = std::move(utility)](std::function<void()> fn) {
-                return utility->post(std::move(fn));
-            },
-            std::function<void()>{},
-            m_services.post);
-    }
-}
-void PsbtQmlModel::requestSummaryWindow(int offset, int count)
-{
-    if (offset < 0 || count < 1 || !m_snapshot || m_closed) return;
-    ensureServices();
-    ensureSummaryTask();
-    m_summary_offset = offset;
-    m_summary_size = std::min(count, 128);
-    m_summary_window.clear();
-    m_summary_error.clear();
-    m_summary_pending = true;
-    if (!m_summary_task || !m_snapshot->summary_source) {
-        m_summary_pending = false;
-        m_summary_error = tr("PSBT summary paging is unavailable.");
-        Q_EMIT changed();
-        return;
-    }
-    const auto generation = m_generation;
-    const int size = m_summary_size;
-    // Keep SummarySource deletion off GUI via m_snapshot_hold (already a DeleteOffGui handle).
-    auto source = m_snapshot_hold
-        ? std::shared_ptr<const psbtwork::SummarySource>{m_snapshot_hold, m_snapshot->summary_source.get()}
-        : m_snapshot->summary_source;
-    const QPointer<PsbtQmlModel> observer{this};
-    const bool accepted = m_summary_task->replace(
-        [source = std::move(source), offset, size, generation]() mutable {
-            try {
-                return psbtwork::ProjectSummaryPage(std::move(source), offset, size, generation, 0);
-            } catch (...) {
-                psbtwork::SummaryPage page;
-                page.generation = generation;
-                page.offset = offset;
-                page.error = QObject::tr("The PSBT summary page could not be prepared.");
-                return page;
-            }
-        },
-        [observer, generation](psbtwork::SummaryPage page) {
-            if (observer) observer->publishSummaryPage(generation, std::move(page));
-        },
-        [observer, generation](std::exception_ptr) {
-            if (observer) observer->publishSummaryFailure(generation);
-        });
-    if (!accepted) {
-        m_summary_pending = false;
-        m_summary_error = tr("The PSBT summary page could not be prepared.");
-    }
-    Q_EMIT changed();
-}
-
-void PsbtQmlModel::publishSummaryPage(quint64 generation, psbtwork::SummaryPage page)
-{
-    if (m_closed || generation != m_generation) return;
-    m_summary_window = std::move(page.rows);
-    m_summary_offset = page.offset;
-    m_summary_error = std::move(page.error);
-    m_summary_pending = false;
-    Q_EMIT changed();
-}
-
-void PsbtQmlModel::publishSummaryFailure(quint64 generation)
-{
-    if (m_closed || generation != m_generation) return;
-    m_summary_window.clear();
-    m_summary_pending = false;
-    m_summary_error = tr("The PSBT summary page could not be prepared.");
-    Q_EMIT changed();
-}
 quint64 PsbtQmlModel::requestLoadFromFile(const QString& path)
 {
     if (busy()) {
@@ -535,7 +424,6 @@ void PsbtQmlModel::publish(quint64 operation_id, quint64 generation)
                 releaseSnapshot();
                 m_snapshot = result.snapshot;
                 if (m_active_hold) m_snapshot_hold = std::move(m_active_hold);
-                prepareSummaryPaging();
                 m_status = result.snapshot->status; m_error = result.snapshot->error;
                 if (m_active_kind == psbtwork::Kind::Load) { m_broadcast_blocked = false; m_signing_blocked = false; }
             }

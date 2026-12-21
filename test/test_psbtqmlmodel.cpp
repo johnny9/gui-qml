@@ -340,263 +340,6 @@ private Q_SLOTS:
         transport.drain();
         QVERIFY(transport.quiescent());
     }
-    void summaryWindowIsBoundedAndUsesCurrentSnapshot()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        model.requestSummaryWindow(-1, 4); model.requestSummaryWindow(1, 0);
-        QCOMPARE(model.summaryOffset(), 0); QCOMPARE(model.summaryCount(), 0);
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all();
-        const auto complete = model.summary(); QVERIFY(!complete.empty());
-        QCOMPARE(model.summaryCount(), complete.size());
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-        model.requestSummaryWindow(1, 1);
-        QCOMPARE(model.summaryOffset(), 1); QVERIFY(model.summaryPending()); QVERIFY(model.summary().empty());
-        transport.drain(); publish_all();
-        QCOMPARE(model.summary(), complete.mid(1, 1)); QVERIFY(!model.summaryPending());
-        model.requestSummaryWindow(0, 1000); QVERIFY(model.summaryPending());
-        transport.drain(); publish_all();
-        QCOMPARE(model.summary(), complete.mid(0, 128));
-        model.requestSummaryWindow(1000, 2); QVERIFY(model.summaryPending());
-        transport.drain(); publish_all();
-        QVERIFY(model.summary().empty()); QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-        model.setMatchedTxid(QStringLiteral("matched-original")); QCOMPARE(model.matchedTxid(), QStringLiteral("matched-original"));
-        model.clear(); QVERIFY(model.summary().empty()); QCOMPARE(model.matchedTxid(), QString{});
-        QVERIFY(!model.document()); QVERIFY(!model.psbt());
-        model.refreshState(); model.retryUpdate(); QVERIFY(!model.busy());
-        model.close(); transport.drain(); QVERIFY(transport.quiescent());
-    }
-    void summaryPageSupersedesNativeHeldOldWindow()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary-stale.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all(); transport.drain();
-        const auto original = model.summary(); QVERIFY(original.size() > 2);
-
-        model.requestSummaryWindow(0, 1);
-        QVERIFY(transport.step(execution::WorkerKind::Control));
-        QCOMPARE(publications.size(), size_t{1});
-        model.requestSummaryWindow(1, 1);
-        QVERIFY(model.summaryPending()); QVERIFY(model.summary().empty());
-        publish_all();
-        transport.drain();
-        QCOMPARE(publications.size(), size_t{1}); // Replacement read publishes the latest page once.
-        publish_all();
-        QCOMPARE(model.summaryOffset(), 1);
-        QCOMPARE(model.summary(), original.mid(1, 1));
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-        model.close(); transport.drain(); QVERIFY(transport.quiescent());
-    }
-    void summaryPageWithHeldGuiPublicationUsesLatestRequest()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary-held-gui.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all();
-        const auto original = model.summary(); QVERIFY(original.size() > 2);
-
-        model.requestSummaryWindow(0, 1); transport.drain();
-        QCOMPARE(publications.size(), size_t{1});
-        model.requestSummaryWindow(2, 1);
-        QVERIFY(model.summaryPending()); QVERIFY(model.summary().empty());
-        publish_all(); // Discards held old page and launches the latest request.
-        transport.drain();
-        publish_all();
-        QCOMPARE(model.summaryOffset(), 2);
-        QCOMPARE(model.summary(), original.mid(2, 1));
-        QVERIFY(!model.summaryPending());
-        model.close(); transport.drain(); QVERIFY(transport.quiescent());
-    }
-    void busyNodeReplacementKeepsSummaryPagingLive_data()
-    {
-        QTest::addColumn<bool>("page_notice_held");
-        QTest::newRow("original-page-notice-already-acknowledged") << false;
-        QTest::newRow("original-page-notice-delivered-after-node-replacement") << true;
-    }
-    void busyNodeReplacementKeepsSummaryPagingLive()
-    {
-        QFETCH(bool, page_notice_held);
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        MockNode first_node, replacement_node;
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        PsbtQmlModel model{false, &first_node};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] {
-            while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); }
-        };
-        const auto cleanup = qScopeGuard([&] { model.close(); transport.drain(); publish_all(); });
-        const auto path = directory.filePath("summary-node-context.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all();
-        const auto original = model.summary(); QVERIFY(original.size() > 2);
-        const auto original_generation = model.documentGeneration();
-
-        model.requestSummaryWindow(0, 1); transport.drain();
-        QCOMPARE(publications.size(), size_t{1});
-        if (!page_notice_held) { publish_all(); QVERIFY(!model.summaryPending()); }
-        model.refreshState(QStringLiteral("original Node inspection"));
-        QVERIFY(model.busy());
-        const auto original_inspection = model.operationId();
-        model.setNode(&replacement_node);
-        QVERIFY(model.documentGeneration() != original_generation);
-        const auto replacement_generation = model.documentGeneration();
-        transport.drain();
-        QCOMPARE(publications.size(), page_notice_held ? size_t{2} : size_t{1});
-        auto inspection = std::move(publications.back()); publications.pop_back(); inspection();
-        QVERIFY(!model.busy());
-        QCOMPARE(model.phase(), PsbtQmlModel::Phase::Stale);
-        QCOMPARE(model.operationId(), original_inspection);
-        publish_all(); // The old page may not publish into the replacement context.
-        QCOMPARE(model.documentGeneration(), replacement_generation);
-
-        model.requestSummaryWindow(1, 1);
-        QVERIFY(model.summaryPending()); transport.drain(); publish_all();
-        QVERIFY2(!model.summaryPending(), "A supported new page cannot retain a retired Node generation's notification");
-        QCOMPARE(model.summaryOffset(), 1);
-        QCOMPARE(model.summary(), original.mid(1, 1));
-        QVERIFY(model.summaryError().isEmpty());
-        QCOMPARE(model.documentGeneration(), replacement_generation);
-        model.close(); transport.drain(); publish_all();
-        QVERIFY(transport.quiescent());
-    }
-    void sameGenerationRefreshRejectsRetiredSummaryPage()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary-same-generation-refresh.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all();
-        const auto original = model.summary(); QVERIFY(original.size() > 1);
-        const auto generation = model.documentGeneration();
-
-        model.requestSummaryWindow(1, 1);
-        transport.drain(); // Hold the old page's GUI notification.
-        QCOMPARE(publications.size(), size_t{1});
-        model.refreshState(QStringLiteral("same-generation refresh"));
-        QVERIFY(model.busy());
-        transport.drain();
-        QCOMPARE(publications.size(), size_t{2});
-        QCOMPARE(model.documentGeneration(), generation);
-
-        auto refreshed = std::move(publications.back());
-        publications.pop_back();
-        refreshed(); // Replace the immutable summary source before the old GUI notice.
-        QCOMPARE(model.status(), QStringLiteral("same-generation refresh"));
-        QCOMPARE(model.summaryOffset(), 0);
-        QCOMPARE(model.summary(), original);
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-
-        auto disposed = std::move(publications.front());
-        publications.pop_front();
-        disposed(); // The old query shares the document generation, but not its page epoch.
-        QCOMPARE(model.documentGeneration(), generation);
-        QCOMPARE(model.summaryOffset(), 0);
-        QCOMPARE(model.summary(), original);
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-        QVERIFY(publications.empty());
-        model.close(); transport.drain(); QVERIFY(transport.quiescent());
-    }
-    void closeWithSummaryOutcomeHeldDrainsWhileFacadeLives()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary-close.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all(); transport.drain();
-        model.requestSummaryWindow(1, 1);
-        QVERIFY(transport.step(execution::WorkerKind::Control));
-        QCOMPARE(publications.size(), size_t{1});
-        model.close(); // Keep the facade alive while its held page drains.
-        QVERIFY(!model.loaded()); QVERIFY(model.summary().empty()); QVERIFY(!model.summaryPending());
-        transport.drain(); publish_all();
-        QVERIFY(publications.empty());
-        QVERIFY(transport.quiescent());
-        QVERIFY(!model.loaded()); QVERIFY(model.summary().empty()); QVERIFY(!model.summaryPending());
-    }
-    void acceptedSummarySurvivesUtilityQueueClosure()
-    {
-        ManualExecutor worker;
-        std::deque<std::function<void()>> publications;
-        auto services = ManualPsbtServices(worker, publications);
-        const auto utility = services.utility;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(std::move(services));
-        QTemporaryDir directory;
-        QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path));
-        worker.drain();
-        QCOMPARE(publications.size(), size_t{1});
-        auto loaded = std::move(publications.front());
-        publications.pop_front();
-        loaded();
-        const auto expected = model.summary().mid(1, 1);
-        QCOMPARE(expected.size(), 1);
-
-        model.requestSummaryWindow(1, 1);
-        QVERIFY(model.summaryPending());
-        utility->close();
-        worker.drain();
-        QVERIFY(model.summaryPending());
-        QCOMPARE(publications.size(), size_t{1});
-        publications.front()();
-        QVERIFY(!model.summaryPending());
-        QCOMPARE(model.summary(), expected);
-        model.close();
-        worker.drain();
-        QVERIFY(worker.quiescent());
-    }
-    void failedSummaryPageAdmissionIsVisibleAndRetryable()
-    {
-        ManualExecutor transport;
-        std::deque<std::function<void()>> publications;
-        PsbtQmlModel model{false, nullptr};
-        model.setFeeServices(ManualPsbtServices(transport, publications));
-        const auto publish_all = [&] { while (!publications.empty()) { auto callback = std::move(publications.front()); publications.pop_front(); callback(); } };
-        QTemporaryDir directory; QVERIFY(directory.isValid());
-        const auto path = directory.filePath("summary-retry.psbt");
-        QCOMPARE(WritePsbtFile(MakeCompletePsbt(), path), QString{});
-        QVERIFY(model.requestLoadFromFile(path)); transport.drain(); publish_all();
-        const auto expected = model.summary().mid(1, 1);
-
-        transport.reject_utility = true;
-        model.requestSummaryWindow(1, 1);
-        publish_all();
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summary().empty()); QVERIFY(!model.summaryError().isEmpty());
-
-        model.requestSummaryWindow(1, 1);
-        transport.drain(); publish_all();
-        QVERIFY(!model.summaryPending()); QVERIFY(model.summaryError().isEmpty());
-        QCOMPARE(model.summary(), expected);
-        model.close(); transport.drain(); QVERIFY(transport.quiescent());
-    }
     void manualClipboardRequiresCurrentGuiInterest_data()
     {
         QTest::addColumn<int>("change");
@@ -777,17 +520,6 @@ private Q_SLOTS:
         QVERIFY(model.loaded());
         QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(original));
         QCOMPARE(worker.coreSubmissions(), size_t{1});
-
-        model.requestSummaryWindow(0, 1);
-        QVERIFY(model.summaryPending());
-        QVERIFY(!worker.step(WorkerKind::Pool));
-        QVERIFY(worker.step(WorkerKind::Control));
-        QVERIFY(model.summaryPending());
-        while (worker.step(WorkerKind::Control)) QVERIFY(model.summaryPending());
-        publish();
-        QVERIFY(!model.summaryPending());
-        QVERIFY(model.summaryError().isEmpty());
-        QCOMPARE(model.summary().size(), 1);
         model.close();
         worker.drain();
         publish();
@@ -848,23 +580,6 @@ private Q_SLOTS:
         QTRY_VERIFY(model.loaded() && model.canSign());
         QCOMPARE(PsbtQmlModel::SerializePsbtRaw(*model.psbt()), PsbtQmlModel::SerializePsbtRaw(original));
         worker.drain();
-        model.requestSummaryWindow(0, 1);
-        QVERIFY(model.summaryPending());
-        QVERIFY(!worker.step(WorkerKind::Pool));
-        QVERIFY(worker.step(WorkerKind::Control));
-        QTRY_VERIFY(!model.summaryPending());
-        QVERIFY(model.summaryError().isEmpty());
-        QCOMPARE(model.summary().size(), 1);
-
-        worker.reject_utility = true;
-        model.requestSummaryWindow(0, 1);
-        QTRY_VERIFY(!model.summaryPending());
-        QVERIFY(!model.summaryError().isEmpty());
-        model.requestSummaryWindow(0, 1);
-        worker.drain();
-        QTRY_VERIFY(!model.summaryPending());
-        QVERIFY(model.summaryError().isEmpty());
-        QCOMPARE(model.summary().size(), 1);
 
         auto document = model.document();
         QVERIFY(document);
@@ -1410,7 +1125,7 @@ private Q_SLOTS:
         QCOMPARE(WritePsbtFile(psbt, path), QString{});
         QCOMPARE(AwaitLoad(model, path), QString{});
         QVERIFY(model.loaded()); QVERIFY(!model.canSign()); QVERIFY(!model.canBroadcast());
-        QVERIFY(!model.error().isEmpty()); QVERIFY(!model.summary().isEmpty());
+        QVERIFY(!model.error().isEmpty());
         model.sign(); QVERIFY(AwaitIdle(model)); model.broadcast(); QVERIFY(AwaitIdle(model));
         QVERIFY(wallet.sign_args.empty()); QCOMPARE(node.calls.broadcastTransaction.load(), 0);
     }
@@ -1507,10 +1222,8 @@ private Q_SLOTS:
         model.broadcast(); QVERIFY(AwaitIdle(model));
         if (forged) {
             QVERIFY(!can_broadcast); QCOMPARE(node.calls.broadcastTransaction.load(), 0);
-            QVERIFY(model.summary().contains(QString("Transaction fee is not available.")));
         } else {
             QVERIFY(can_broadcast); QCOMPARE(node.calls.broadcastTransaction.load(), 1);
-            QVERIFY(model.summary().join(' ').contains("0.00500000 BTC"));
         }
     }
     void initTestCase();
@@ -1543,13 +1256,6 @@ void PsbtQmlModelTests::loadsRawAndBase64Psbt()
     QVERIFY(model.canSign());
     QCOMPARE(model.couldSignInputCount(), 1);
     QCOMPARE(model.unsignedInputCount(), 1);
-    const auto original_summary = model.summary();
-    QVERIFY(original_summary.size() > 1);
-    model.requestSummaryWindow(1, 1);
-    QVERIFY(model.summaryPending());
-    QTRY_VERIFY_WITH_TIMEOUT(!model.summaryPending(), 5000);
-    QCOMPARE(model.summary(), original_summary.mid(1, 1));
-    QVERIFY(model.summaryError().isEmpty());
 
     const QString base64_path{temp_dir.filePath(QStringLiteral("base64.psbt"))};
     QFile base64_file{base64_path};

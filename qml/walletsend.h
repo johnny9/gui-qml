@@ -19,7 +19,6 @@ enum class Action { Submit, SignOnly };
 enum class Notice { SweepConsentRequired, CredentialsRequired, Finished, Notes };
 enum class Stage { Idle, AwaitingSweepConsent, AwaitingCredentials, SigningOnly, Submitting, Finished };
 enum class Record { Unknown, NotFound, Recorded };
-enum class Relay { Unknown };
 enum class Error { None, Rejected, InvalidStructure, CannotSign, NeedsUnlock, IncorrectPassphrase, InvalidFee, ChangedTransaction, Incomplete, Signer, Uncertain, Cancelled, NeedsSignerApproval, InvalidSignature, NodePolicy, UnverifiedSignatures, UncommittedOutputs };
 /** Explicit review withdrawal may win before the irreversible commit boundary.
  * Observer destruction does not withdraw an already accepted action. */
@@ -69,7 +68,6 @@ struct Result {
     bool partial{false};
     Record record{Record::Unknown};
     Submission submission{Submission::Unknown};
-    Relay relay{Relay::Unknown};
     std::optional<common::PSBTError> signer_error{};
     bool relock_failed{false}, notes_requested{false}, update_failed{false};
     QString policy_error;

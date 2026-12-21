@@ -1142,15 +1142,9 @@ void WalletModel::refreshBalance()
         }
     }
     if (!observer || m_stopping) return;
-    m_sign_verify_message_model->retryUpdates();
-    if (!observer || m_stopping) return;
     m_fee_bumps->retryUpdates();
     if (!observer || m_stopping) return;
     m_imported_psbt_model->retryUpdate();
-    if (!observer || m_stopping) return;
-    m_coins_list_model->retryUpdates();
-    if (!observer || m_stopping) return;
-    m_send_recipients->retryUpdates();
 }
 
 void WalletModel::applyBalance(walletbalance::Result result)

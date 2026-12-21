@@ -25,7 +25,6 @@
 #include <qml/models/feereadservices.h>
 #include <qml/models/feeestimatevalues.h>
 #include <qml/models/feeselectionmodel.h>
-#include <qml/models/feereadstate.h>
 #include <qml/models/flowdetailsmodel.h>
 #include <qml/models/bumptransactionmodel.h>
 #include <qml/models/coinslistmodel.h>

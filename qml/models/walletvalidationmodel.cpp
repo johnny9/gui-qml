@@ -20,7 +20,7 @@ WalletValidationModel::WalletValidationModel(interfaces::Node& node, guithread::
       m_post(std::move(post)), m_queues(std::move(queues)), m_history_start_read(std::move(history_start)),
       m_closed(std::move(shutdown_gate)), m_strict_name(strict_name)
 {
-    Q_ASSERT(m_queues.core && m_queues.outcomes);
+    Q_ASSERT(m_queues.core);
     m_bridge = guithread::MakeGuiObject();
     if (!m_post) m_post = [bridge = m_bridge](auto turn) { QMetaObject::invokeMethod(bridge.get(), std::move(turn), Qt::QueuedConnection); };
     m_task = std::make_unique<execution::AsyncTask>(

@@ -48,7 +48,6 @@ public:
     ~SendRecipientsListModel() override;
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post = {});
     void close();
-    void retryUpdates() {}
     std::shared_ptr<const DraftSnapshot> draftSnapshot() const;
     std::shared_ptr<const paymentimport::TargetCallbacks> importTarget(SendRecipient* recipient);
     bool importPending() const { return m_import_pending->load(); }

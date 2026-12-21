@@ -1,7 +1,6 @@
 // Copyright (c) 2026 The Bitcoin Core developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
-#include <qml/indexedsequence.h>
 #include <qml/models/activitysnapshot.h>
 #include <test/qt_test_registry.h>
 #include <QtTest/QtTest>
@@ -27,30 +26,6 @@ private Q_SLOTS:
         QCOMPARE(existing->row.get(), row.get()); QCOMPARE(existing->row->value(Qt::DisplayRole).toInt(), 42);
         QVERIFY(At(root, 1) == nullptr);
         QCOMPARE(At(root, 0), existing); QCOMPARE(root->row.get(), row.get());
-    }
-    void indexedSequenceKeepsRanksAndIdentityThroughRotationsAndSuccessorRemoval() {
-        IndexedSequence<int> rows;
-        std::vector<int> expected;
-        expected.reserve(257);
-        uint32_t state{0x13579bdf};
-        const auto check = [&] {
-            QCOMPARE(rows.size(), int(expected.size()));
-            for (int row = 0; row < rows.size(); ++row) {
-                QCOMPARE(rows[row], expected[row]); QCOMPARE(rows.indexOf(expected[row]), row);
-            }
-        };
-        for (int value = 0; value < 257; ++value) {
-            state = static_cast<uint32_t>((uint64_t{state} * 1664525U + 1013904223U) & 0xffffffffU);
-            const int rank = int(state % (expected.size() + 1));
-            rows.insertAt(rank, value); expected.insert(expected.begin() + rank, value); check();
-        }
-        while (!expected.empty()) {
-            state = static_cast<uint32_t>((uint64_t{state} * 1664525U + 1013904223U) & 0xffffffffU);
-            const int rank = int(state % expected.size()); const int removed = expected[rank];
-            QCOMPARE(rows.takeAt(rank), removed); expected.erase(expected.begin() + rank);
-            QCOMPARE(rows.indexOf(removed), -1); check();
-        }
-        QVERIFY(rows.empty());
     }
     void activityRootsPreserveOldRowsAndBalancedRanksAcrossReplacementAndErase() {
         using namespace activityview;

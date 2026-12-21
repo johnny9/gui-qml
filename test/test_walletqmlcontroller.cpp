@@ -1437,7 +1437,7 @@ void WalletQmlControllerTests::creationUnloadBeforePublicationNeverOffersAPhanto
     QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial); QCOMPARE(operation->result().wallet_id, QStringLiteral("retired-created"));
     QVERIFY(!controller.walletForName("retired-created")); QVERIFY(!operation->resultWallet()); QVERIFY(!operation->canOpenResult()); QVERIFY(!operation->canRecheck());
     QCOMPARE(inventory.size(), 0); QCOMPARE(state.remove_calls.load(), 0); QCOMPARE(state.private_accesses.load(), 0);
-    QCOMPARE(loader.create_wallet_calls, 1); QVERIFY(!operation->retry().accepted);
+    QCOMPARE(loader.create_wallet_calls, 1);
     graph.runNative(); QCOMPARE(destroyed.load(), 2); QVERIFY(!destroyed_on_gui.load());
     QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial); QVERIFY(!operation->canRecheck());
 }
@@ -2140,7 +2140,7 @@ void WalletQmlControllerTests::creationEditorOwnsTheOriginalSubmission()
     QCOMPARE(operation->result().warnings, QStringList{QStringLiteral("Keep this operation's backup")});
     QCOMPARE(operation->resultWallet(), controller.walletForName("original-wallet")); QVERIFY(operation->canOpenResult());
     QCOMPARE(controller.selectedWallet(), standby); QCOMPARE(result_state.imports.load(), kind == 2 ? 1 : 0); QCOMPARE(result_state.private_accesses.load(), 0);
-    QVERIFY(!operation->retry().accepted); QCOMPARE(loader.create_wallet_calls, 1);
+    QCOMPARE(loader.create_wallet_calls, 1);
     QVERIFY(!operation->acknowledge("another-result").accepted); QVERIFY(operation->acknowledge(operation->result().result_id).accepted);
     QVERIFY(!operation->canAcknowledge()); QCOMPARE(operation->resultWallet(), controller.walletForName("original-wallet"));
 }
@@ -2218,7 +2218,7 @@ void WalletQmlControllerTests::creationSetupAndPublicationKeepTheActualArtifact(
     QCOMPARE(loader.create_wallet_calls, 1); QCOMPARE(operation->phase(), WalletLifecycleOperation::Partial);
     QCOMPARE(operation->result().wallet_id, QStringLiteral("artifact")); QVERIFY(!operation->result().recovery_paths.empty());
     QCOMPARE(operation->result().warnings, QStringList{QStringLiteral("The created file must be preserved")}); QVERIFY(!operation->error().empty());
-    QVERIFY(!operation->canOpenResult()); QVERIFY(!operation->retry().accepted); QCOMPARE(state.private_accesses.load(), 0);
+    QVERIFY(!operation->canOpenResult()); QCOMPARE(state.private_accesses.load(), 0);
     if (failure == 0) { QCOMPARE(operation->result().effect, WalletLifecycleOperationResult::SetupIncomplete); QCOMPARE(state.remove_calls.load(), 1); QVERIFY(!controller.walletForName("artifact")); }
     if (failure == 1) {
         QCOMPARE(publisher->exclusive_claims, 0);
@@ -7259,7 +7259,6 @@ struct ManualWalletNames {
         services.post = [this](auto run) { gui.push_back(std::move(run)); };
         services.next_wallet = [](WalletModel*) { return nullptr; };
         services.utility = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-        services.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
         return services;
     }(), nullptr};
 

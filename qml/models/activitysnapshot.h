@@ -169,10 +169,8 @@ struct Snapshot {
     std::function<QString(const QString&)> canonical_address; // Bounded Native address codec, evaluated on Domain
     std::function<QString(const QString&)> raw; // Native-only immutable document codec
     Map<SharedRow> rows;
-    std::map<QString, int> source_positions;
     Map<QString> order_keys;
     Tree tree;
-    Map<std::shared_ptr<const QVariantMap>> details;
     std::map<QString, QString> request_uris;
     QString selected_txid;
     std::shared_ptr<const QVariantMap> selected_details;

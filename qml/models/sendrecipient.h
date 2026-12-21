@@ -60,7 +60,6 @@ public:
     void setImportLock(std::shared_ptr<const std::atomic_bool> importing) { m_importing = std::move(importing); }
     void projectImportedPayment(const senddraft::Recipient& value, const QString& formatted_address,
                                 bool amount_changed, bool private_note_changed);
-    void retryUpdates() {}
     quint64 identity() const { return m_identity; }
     quint64 validationVersion() const { return m_revision; }
     quint64 amountEditVersion() const { return m_amount_intent_revision; }

@@ -286,8 +286,7 @@ private:
     bool m_completion_busy{false};
     bool m_metadata_pending{false};
     bool m_command_finished{false};
-    struct PendingRows { std::shared_ptr<const RpcOutputListModel::Batch> rows; int offset{0}; };
-    std::deque<PendingRows> m_pending_rows;
+    std::deque<std::shared_ptr<const RpcOutputListModel::Batch>> m_pending_rows;
 };
 
 #endif // BITCOIN_QML_MODELS_RPCCONSOLEMODEL_H

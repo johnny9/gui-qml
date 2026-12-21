@@ -195,7 +195,6 @@ private Q_SLOTS:
         QCOMPARE(QString::fromStdString(outcome->txid.GetHex()), replacement);
         QCOMPARE(outcome->record, walletbump::Record::Recorded);
         QCOMPARE(outcome->submission, walletbump::Submission::Mempool);
-        QCOMPARE(outcome->relay, walletbump::Relay::Unknown);
         QCOMPARE(bump->walletRecordState(), BumpTransactionModel::WalletRecordRecorded);
         QCOMPARE(bump->walletSubmissionState(), BumpTransactionModel::WalletSubmissionMempool);
         QCOMPARE(bump->relayState(), BumpTransactionModel::RelayUnknown);

@@ -550,7 +550,6 @@ private Q_SLOTS:
     void deletingWalletDoesNotWaitForActivityReads();
     void readFailuresCanBeRetried();
     void failedRefreshRetainsRowsAndCanRetry();
-    void refreshErrorClearsOnSuccessNotOnScheduling_data();
     void refreshErrorClearsOnSuccessNotOnScheduling();
     void failedInitialHistoryRetainsWorkAfterNotification_data();
     void failedInitialHistoryRetainsWorkAfterNotification();
@@ -813,7 +812,7 @@ void TransactionActivityModelTests::pollTicksDoNotSupersedeHeldStatusRead()
     QVERIFY(fixture.poll_clock.due.has_value());
     QVERIFY(fixture.poll_clock.advance(std::chrono::milliseconds{1000}));
     QCoreApplication::processEvents();
-    QVERIFY(fixture.worker.step(execution::WorkerKind::Control));
+    QVERIFY(fixture.worker.step(execution::WorkerKind::Pool));
     auto held_read = fixture.worker.take(execution::WorkerKind::Pool);
     QVERIFY(held_read);
     QSemaphore read_finished;
@@ -871,7 +870,6 @@ void TransactionActivityModelTests::unchangedPollDoesNotFlickerActivityProxyOrSn
     QVERIFY(!model->activityLoading());
 
     QSignalSpy snapshot_spy{model, &TransactionActivityModel::snapshotChanged};
-    QSignalSpy details_spy{model, &TransactionActivityModel::transactionDetailsChanged};
     QSignalSpy proxy_state_spy{&proxy, &Proxy::stateChanged};
     bool proxy_became_busy{false};
     bool initial_loading_flickered{false};
@@ -888,7 +886,6 @@ void TransactionActivityModelTests::unchangedPollDoesNotFlickerActivityProxyOrSn
     QVERIFY(!proxy_became_busy);
     QVERIFY(!initial_loading_flickered);
     QCOMPARE(snapshot_spy.count(), 0);
-    QCOMPARE(details_spy.count(), 0);
     QCOMPARE(proxy_state_spy.count(), 0);
     QVERIFY(!proxy.busy());
     QVERIFY(proxy.hasApplied());
@@ -926,11 +923,17 @@ void TransactionActivityModelTests::manualAcceptedRawCopyRetainsOriginalDocument
     ManualExecutionEnvironment env; auto original = std::make_shared<ActivityWallet>();
     const auto tx = MakeTx({{50'000, false}}, {{49'000, true}}); original->put(tx);
     ManualActivityFixture fixture{env, original}; fixture.settle(); auto* model = fixture.activity.get();
-    model->requestTransactionDetails(Id(tx)); fixture.settle(); QVERIFY(model->selectedTransactionDetails().value("rawAvailable").toBool());
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
+    fixture.settle();
+    QVERIFY(view->selectedTransactionDetails().value("rawAvailable").toBool());
     const auto expected = QString::fromStdString(EncodeHexTx(*tx.tx));
     QGuiApplication::clipboard()->setText(QStringLiteral("before"));
-    const auto export_id = model->requestCopyRawTransaction(Id(tx)); QVERIFY(export_id);
+    QVERIFY(view->copyRawTransaction());
     QCOMPARE(QGuiApplication::clipboard()->text(), QStringLiteral("before"));
+    view.reset();
     fixture.activity.reset(); original->locked()->transactions.clear();
     fixture.worker.drain(); QCoreApplication::processEvents(); env.publishAll();
     QCOMPARE(QGuiApplication::clipboard()->text(), expected);
@@ -939,14 +942,19 @@ void TransactionActivityModelTests::entryDocumentRetainsCompleteLongTextAndAllRe
 {
     Fixture fixture; const auto tx = MakeTx({{100'000, false}}, {{99'000, true}}); fixture.state->put(tx);
     auto request = Request(1, Address(tx)); request.recipient.noteSelf = std::string(5000, 'n'); request.recipient.message = std::string(6000, 'm'); fixture.request(request);
-    auto* model = fixture.model(); model->requestTransactionDetails(Id(tx)); Wait(model);
-    QVERIFY(model->requestEntryDetails(QStringLiteral("outputs"), 0));
-    QTRY_VERIFY(!model->entryDetailsBusy()); QVERIFY(model->entryDetailsError().isEmpty());
+    auto* model = fixture.model();
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QVERIFY(view->requestEntryDetails(QStringLiteral("outputs"), 0));
+    QTRY_VERIFY(!view->entryDetailsBusy()); QVERIFY(view->entryDetailsError().isEmpty());
     QString note, message;
-    auto* document = model->entryDocument();
+    auto* document = view->entryDocument();
     for (int row = 0; row < document->rowCount(); ++row) { const auto value = document->index(row, 0).data(Qt::UserRole).toMap(); const auto text = value.value("content").toString(); QVERIFY(text.size() <= 1024); const auto field = value.value("field").toString(); if (field == QLatin1String("paymentRequests[0].noteSelf")) note += text; if (field == QLatin1String("paymentRequests[0].message")) message += text; }
     QCOMPARE(note, QString(5000, QLatin1Char('n'))); QCOMPARE(message, QString(6000, QLatin1Char('m')));
-    QVERIFY(model->detailOutputs()->index(0, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
+    QVERIFY(view->detailOutputs()->index(0, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
 }
 
 void TransactionActivityModelTests::fullActionModelRetainsRowsBeyondBoundedActivityPreview()
@@ -959,12 +967,16 @@ void TransactionActivityModelTests::fullActionModelRetainsRowsBeyondBoundedActiv
     QCOMPARE(row.data(Model::ActionCountRole).toInt(), 100);
     QCOMPARE(row.data(Model::ActionsRole).toList().size(), 64);
     QVERIFY(row.data(Model::PreviewLimitedRole).toBool());
-    model->requestTransactionDetails(Id(tx)); Wait(model);
-    QCOMPARE(model->detailActions()->rowCount(), 100);
-    QVERIFY(model->detailActions()->index(0, 0).data(Qt::UserRole).toMap().value("amountKnown").toBool());
-    QVERIFY(model->detailActions()->index(99, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
-    QVERIFY(model->requestEntryDetails(QStringLiteral("actions"), 99)); QTRY_VERIFY(!model->entryDetailsBusy());
-    QString label; auto* document = model->entryDocument();
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QCOMPARE(view->detailActions()->rowCount(), 100);
+    QVERIFY(view->detailActions()->index(0, 0).data(Qt::UserRole).toMap().value("amountKnown").toBool());
+    QVERIFY(view->detailActions()->index(99, 0).data(Qt::UserRole).toMap().value("textTruncated").toBool());
+    QVERIFY(view->requestEntryDetails(QStringLiteral("actions"), 99)); QTRY_VERIFY(!view->entryDetailsBusy());
+    QString label; auto* document = view->entryDocument();
     for (int position = 0; position < document->rowCount(); ++position) { const auto value = document->index(position, 0).data(Qt::UserRole).toMap(); if (value.value("field") == QStringLiteral("label")) label += value.value("content").toString(); }
     QCOMPARE(label, QString(5000, QLatin1Char('z')));
 }
@@ -983,10 +995,13 @@ void TransactionActivityModelTests::incomingActionDetailsExposeKnownAmount()
     QCOMPARE(row_action.value("amountSat").toLongLong(), 10'000'000);
     QCOMPARE(row_action.value("amount").toString(), QStringLiteral("+0.10000000 BTC"));
 
-    model->requestTransactionDetails(Id(tx));
-    Wait(model);
-    QCOMPARE(model->detailActions()->rowCount(), 1);
-    const auto detail_action = model->detailActions()->index(0, 0).data(Qt::UserRole).toMap();
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QCOMPARE(view->detailActions()->rowCount(), 1);
+    const auto detail_action = view->detailActions()->index(0, 0).data(Qt::UserRole).toMap();
     QVERIFY(detail_action.value("amountKnown").toBool());
     QCOMPARE(detail_action.value("amountSat").toLongLong(), 10'000'000);
     QCOMPARE(detail_action.value("amount").toString(), QStringLiteral("+0.10000000 BTC"));
@@ -1008,18 +1023,20 @@ void TransactionActivityModelTests::formatsDisplayAmountsForLocale()
 
     auto row = Find(*model, Id(batch));
     QCOMPARE(row.data(Model::AmountRole).toString(), QString("0,00101000 BTC"));
-    QCOMPARE(model->transactionDetails(Id(batch)).value("amount").toString(), QString("0,00101000 BTC"));
 
     f.wallet->setDisplayUnit(3);
     Wait(model);
     row = Find(*model, Id(batch));
     QCOMPARE(row.data(Model::AmountRole).toString(), QString("101.000 sats"));
     QCOMPARE(row.data(Model::ActionsRole).toList()[0].toMap().value("amount").toString(), QString("60.000 sats"));
-    QCOMPARE(model->transactionDetails(Id(batch)).value("amount").toString(), QString("101.000 sats"));
 
-    model->requestTransactionDetails(Id(batch));
-    Wait(model);
-    const auto flow = model->transactionDetails(Id(batch), true).value("flow").toMap();
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(batch));
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QCOMPARE(view->selectedTransactionDetails().value("amount").toString(), QString("101.000 sats"));
+    const auto flow = view->selectedTransactionDetails().value("flow").toMap();
     QCOMPARE(flow.value("inputs").toList()[0].toMap().value("amount").toString(), QString("120.000 sats"));
     QCOMPARE(flow.value("outputs").toList()[0].toMap().value("amount").toString(), QString("60.000 sats"));
     QCOMPARE(flow.value("feeAmount").toString(), QString("1.000 sats"));
@@ -1067,45 +1084,52 @@ void TransactionActivityModelTests::detailReadsDiscardPreviousSelectionsAndHandl
     f.state->put(a);
     f.state->put(b);
     auto* model = f.model();
+    const auto raw_text = [](ActivityDetailModel& view) {
+        QString text;
+        auto* rows = view.rawTransactionLines();
+        for (int i = 0; i < rows->rowCount(); ++i) text += rows->index(i, 0).data(Qt::UserRole).toString();
+        return text;
+    };
     auto gate = std::make_shared<ReadGate>();
     f.state->locked()->parent_gate = gate;
     const auto release = qScopeGuard([&] { gate->release.release(); });
-    model->requestTransactionDetails(Id(a));
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(a));
     QTRY_VERIFY(gate->entered.available() > 0);
-    model->requestTransactionDetails(Id(b));
-    QTRY_VERIFY(model->transactionDetails(Id(b), true).contains("flow"));
-    const auto pending = model->transactionDetails(Id(b), true);
+    view->setTransactionId(Id(b));
+    QTRY_VERIFY(view->selectedTransactionDetails().contains("flow"));
+    const auto pending = view->selectedTransactionDetails();
     QVERIFY(pending.value("detailsLoading").toBool());
     QCOMPARE(pending.value("flow").toMap().value("outputs").toList().first().toMap().value("amountSat").toLongLong(), 59'000);
     QVERIFY(!pending.value("flow").toMap().value("complete").toBool());
-    QVERIFY(model->rawTransaction(Id(b)).isEmpty());
+    QVERIFY(raw_text(*view).isEmpty());
     bool showed_stale{false};
-    connect(model, &Model::transactionDetailsChanged, model, [&] {
-        const auto details = model->transactionDetails(Id(b), true);
+    connect(view.get(), &ActivityDetailModel::transactionDetailsChanged, view.get(), [&] {
+        const auto details = view->selectedTransactionDetails();
         if (details.value("rawAvailable").toBool())
-            showed_stale |= model->rawTransaction(Id(b)) != QString::fromStdString(EncodeHexTx(*b.tx));
+            showed_stale |= raw_text(*view) != QString::fromStdString(EncodeHexTx(*b.tx));
     });
     gate->release.release();
-    Wait(model);
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
     QVERIFY(!showed_stale);
-    QVERIFY(!model->transactionDetails(Id(b), true).value("detailsLoading").toBool());
-    QCOMPARE(model->rawTransaction(Id(b)), QString::fromStdString(EncodeHexTx(*b.tx)));
-    QVERIFY(!model->transactionDetails(Id(a), true).contains("flow"));
+    QVERIFY(!view->selectedTransactionDetails().value("detailsLoading").toBool());
+    QCOMPARE(raw_text(*view), QString::fromStdString(EncodeHexTx(*b.tx)));
     // An unrelated update may discover that a previously resolved detail has
     // disappeared. Retrying its cached row must still resolve the full flow.
     f.state->locked()->transactions.erase(b.tx->GetHash());
     Q_EMIT f.wallet->transactionChanged(Id(a), CT_UPDATED);
-    QTRY_VERIFY(!model->transactionDetails(Id(b), true).value("detailsError").toString().isEmpty());
+    QTRY_VERIFY(!view->selectedTransactionDetails().value("detailsError").toString().isEmpty());
     Wait(model);
     f.state->put(b);
-    model->requestTransactionDetails(Id(b));
-    QVERIFY(model->rawTransaction(Id(b)).isEmpty());
-    Wait(model);
-    QVERIFY(model->transactionDetails(Id(b), true).value("detailsError").toString().isEmpty());
-    QCOMPARE(model->rawTransaction(Id(b)), QString::fromStdString(EncodeHexTx(*b.tx)));
-    model->requestTransactionDetails(QString(64, '0'));
-    Wait(model);
-    QVERIFY(!model->transactionDetails(QString(64, '0'), true).value("detailsError").toString().isEmpty());
+    view->reload();
+    QVERIFY(raw_text(*view).isEmpty());
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QVERIFY(view->selectedTransactionDetails().value("detailsError").toString().isEmpty());
+    QCOMPARE(raw_text(*view), QString::fromStdString(EncodeHexTx(*b.tx)));
+    view->setTransactionId(QString(64, '0'));
+    QTRY_VERIFY(!view->selectedTransactionDetails().value("detailsError").toString().isEmpty());
     QVERIFY(!f.state->blocking_read_on_gui);
 }
 
@@ -1229,15 +1253,18 @@ void TransactionActivityModelTests::bumpEligibilityIsOnlyReadForTheSelectedTrans
     auto gate = std::make_shared<ReadGate>();
     f.state->locked()->bump_gate = gate;
     const auto release = qScopeGuard([&] { gate->release.release(); });
-    model->requestTransactionDetails(txid);
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(txid);
     QTRY_VERIFY(gate->entered.available() > 0);
-    QVERIFY(model->transactionDetails(txid, true).value("detailsLoading").toBool());
-    QVERIFY(!model->transactionDetails(txid, true).value("canBump").toBool());
+    QVERIFY(view->selectedTransactionDetails().value("detailsLoading").toBool());
+    QVERIFY(!view->selectedTransactionDetails().value("canBump").toBool());
     gate->release.release();
-    Wait(model);
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
     QCOMPARE(f.state->locked()->bump_reads, 1);
-    QVERIFY(model->transactionDetails(txid, true).value("canBump").toBool());
-    model->requestTransactionDetails("");
+    QVERIFY(view->selectedTransactionDetails().value("canBump").toBool());
+    view->setTransactionId("");
     model->refreshStatuses();
     Wait(model);
     QCOMPARE(f.state->locked()->bump_reads, 1);
@@ -1271,12 +1298,14 @@ void TransactionActivityModelTests::opensNewTransactionBeforeItsNotification()
     auto* model = f.model();
     const auto tx = MakeTx({{50'000, true}}, {{49'000, false}});
     f.state->put(tx, 0);
-    model->requestTransactionDetails(Id(tx));
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
     QCOMPARE(model->rowCount(), 0);
-    QVERIFY(model->transactionDetails(Id(tx), true).value("detailsLoading").toBool());
-    Wait(model);
-    QCOMPARE(model->rowCount(), 1);
-    QVERIFY(model->transactionDetails(Id(tx), true).contains("flow"));
+    QVERIFY(view->selectedTransactionDetails().value("detailsLoading").toBool());
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    QVERIFY(view->selectedTransactionDetails().contains("flow"));
     QVERIFY(!f.state->blocking_read_on_gui);
 }
 
@@ -1321,18 +1350,9 @@ void TransactionActivityModelTests::failedRefreshRetainsRowsAndCanRetry()
 }
 
 // register draft-163-RC58: a failed refresh's error stays visible while a
-// retried list read or a detail read is scheduled and running; only a
-// successful read clears it.
-void TransactionActivityModelTests::refreshErrorClearsOnSuccessNotOnScheduling_data()
-{
-    QTest::addColumn<bool>("details");
-    QTest::newRow("list-reload") << false;
-    QTest::newRow("detail-read") << true;
-}
-
+// retried list read is scheduled and running; only a successful read clears it.
 void TransactionActivityModelTests::refreshErrorClearsOnSuccessNotOnScheduling()
 {
-    QFETCH(bool, details);
     Fixture f;
     const auto tx = MakeTx({{50'000, false}}, {{49'000, true}});
     f.state->put(tx);
@@ -1344,15 +1364,12 @@ void TransactionActivityModelTests::refreshErrorClearsOnSuccessNotOnScheduling()
     auto gate = std::make_shared<ReadGate>();
     f.state->locked()->history_gate = gate;
     const auto release = qScopeGuard([&] { gate->release.release(); });
-    if (details) model->requestTransactionDetails(Id(tx)); else model->reload();
-    // A detail request after a failure re-reads history; hold that read.
+    model->reload();
     QTRY_VERIFY(gate->entered.available() > 0);
     QVERIFY(model->loading());
     QCOMPARE(model->loadError(), error);
-    if (details) QCOMPARE(model->transactionDetails(Id(tx), true).value("detailsError").toString(), error);
     gate->release.release(); Wait(model);
     QVERIFY(model->loadError().isEmpty());
-    if (details) QVERIFY(model->transactionDetails(Id(tx), true).value("detailsError").toString().isEmpty());
     QCOMPARE(model->rowCount(), 1);
 }
 
@@ -1616,9 +1633,16 @@ void TransactionActivityModelTests::copiesRawTransactionAndPublicPaymentRequest(
     request.recipient.noteSelf = "Private note";
     f.request(request);
     auto* model = f.model();
-    model->requestTransactionDetails(Id(tx)); Wait(model);
-    QCOMPARE(model->rawTransaction(Id(tx)), QString::fromStdString(EncodeHexTx(*tx.tx)));
-    QVERIFY(model->rawTransaction("missing").isEmpty());
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> detail{model->createDetailView(&view_owner)};
+    detail->setActive(true);
+    detail->setTransactionId(Id(tx));
+    QTRY_COMPARE(detail->state(), ActivityDetailModel::Ready);
+    QString raw_text;
+    for (int i = 0; i < detail->rawTransactionLines()->rowCount(); ++i) {
+        raw_text += detail->rawTransactionLines()->index(i, 0).data(Qt::UserRole).toString();
+    }
+    QCOMPARE(raw_text, QString::fromStdString(EncodeHexTx(*tx.tx)));
     // The prepared history intentionally has no cached URI. The original
     // request's typed sharing owner performs and authorizes public encoding.
     QObject view;
@@ -1646,16 +1670,19 @@ void TransactionActivityModelTests::loadsFlowLazilyAndRefreshesOutputAssociation
     f.state->put(tx, 2);
     f.state->locked()->statuses[tx.tx->GetHash()].block_height = 100;
     auto* model = f.model();
-    QVERIFY(!model->transactionDetails(Id(tx)).contains("flow"));
     QCOMPARE(f.state->locked()->parent_reads, 0);
-    model->requestTransactionDetails(Id(tx));
-    Wait(model);
-    auto details = model->transactionDetails(Id(tx), true);
+    QObject view_owner;
+    std::unique_ptr<ActivityDetailModel> view{model->createDetailView(&view_owner)};
+    view->setActive(true);
+    view->setTransactionId(Id(tx));
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
+    auto details = view->selectedTransactionDetails();
     QCOMPARE(f.state->locked()->parent_reads, 1);
-    QCOMPARE(model->rawTransaction(Id(tx)), QString::fromStdString(EncodeHexTx(*tx.tx)));
+    QString raw_text;
+    for (int i = 0; i < view->rawTransactionLines()->rowCount(); ++i) raw_text += view->rawTransactionLines()->index(i, 0).data(Qt::UserRole).toString();
+    QCOMPARE(raw_text, QString::fromStdString(EncodeHexTx(*tx.tx)));
     QVERIFY(details.value("rawAvailable").toBool());
-    QVERIFY(!model->transactionDetails(Id(tx), true).contains("rawTransaction"));
-    QVERIFY(!model->transactionDetails(Id(tx)).contains("rawTransaction"));
+    QVERIFY(!details.contains("rawTransaction"));
     QCOMPARE(details.value("blockHeight").toInt(), 100);
     QCOMPARE(details.value("feeSat").toLongLong(), 1'000);
     QVERIFY(details.value("feeRateSatPerVb").toDouble() > 0);
@@ -1670,54 +1697,38 @@ void TransactionActivityModelTests::loadsFlowLazilyAndRefreshesOutputAssociation
     QCOMPARE(input.value("label").toString(), QString("Savings"));
     QVERIFY(input.value("paymentRequests").toList().isEmpty());
     QCOMPARE(details.value("actions").toList().size(), 1);
-    model->refreshStatuses();
-    Wait(model);
-    model->transactionDetails(Id(tx), true);
-    QCOMPARE(f.state->locked()->parent_reads, 1);
 
-    // Address edits refresh the input title without reloading transaction data.
-    QSignalSpy input_changed(model, &Model::transactionDetailsChanged);
+    // Address edits refresh the input title.
     f.state->locked()->labels[input_address.toStdString()] = "Long-term savings";
     Q_EMIT f.wallet->addressListChanged();
     Wait(f.wallet->transactionActivityModel());
-    QVERIFY(!input_changed.isEmpty());
-    details = model->transactionDetails(Id(tx), true);
-    QCOMPARE(details.value("flow").toMap().value("inputs").toList()[0].toMap().value("label").toString(),
+    QTRY_COMPARE(view->selectedTransactionDetails().value("flow").toMap().value("inputs").toList()[0].toMap().value("label").toString(),
         QString("Long-term savings"));
-    QCOMPARE(f.state->locked()->parent_reads, 1);
     f.state->locked()->labels[input_address.toStdString()].clear();
     Q_EMIT f.wallet->addressListChanged();
     Wait(f.wallet->transactionActivityModel());
-    QVERIFY(model->transactionDetails(Id(tx), true).value("flow").toMap().value("inputs").toList()[0].toMap().value("label").toString().isEmpty());
+    QTRY_VERIFY(view->selectedTransactionDetails().value("flow").toMap().value("inputs").toList()[0].toMap().value("label").toString().isEmpty());
 
     auto request = Request(91, Address(tx, 1), "Public name");
     request.recipient.noteSelf = "Private note";
-    QSignalSpy changed(model, &Model::transactionDetailsChanged);
     f.request(request);
-    QVERIFY(!changed.isEmpty());
-    details = model->transactionDetails(Id(tx), true);
-    auto output = details.value("flow").toMap().value("outputs").toList()[1].toMap();
-    QCOMPARE(output.value("label").toString(), QString("Private note"));
+    QTRY_COMPARE(view->selectedTransactionDetails().value("flow").toMap().value("outputs").toList()[1].toMap().value("label").toString(),
+        QString("Private note"));
+    auto output = view->selectedTransactionDetails().value("flow").toMap().value("outputs").toList()[1].toMap();
     QCOMPARE(output.value("paymentRequests").toList().size(), 1);
     request.recipient.noteSelf.clear();
     f.request(request);
     f.wallet->setDisplayUnit(3);
     Wait(model);
-    output = model->transactionDetails(Id(tx), true).value("flow").toMap().value("outputs").toList()[1].toMap();
+    QTRY_VERIFY(view->selectedTransactionDetails().value("flow").toMap().value("outputs").toList()[1].toMap().value("amount").toString().endsWith(" sats"));
+    output = view->selectedTransactionDetails().value("flow").toMap().value("outputs").toList()[1].toMap();
     QVERIFY(output.value("label").toString().isEmpty());
-    QVERIFY(output.value("amount").toString().endsWith(" sats"));
-    QCOMPARE(f.state->locked()->parent_reads, 1);
     QCOMPARE(f.state->locked()->address_writes, 0);
     QSignalSpy notification(f.wallet.get(), &WalletModel::transactionChanged);
     f.state->notify(tx, CT_UPDATED);
-    // Request/display edits already emitted detail changes. Wait for the
-    // actual background notification before joining its Activity refresh.
     QTRY_COMPARE(notification.size(), 1);
     Wait(model);
-    QVERIFY(changed.size() > 2);
-    model->transactionDetails(Id(tx), true);
-    QCOMPARE(f.state->locked()->parent_reads, 2);
-    QVERIFY(model->transactionDetails("not a txid", true).isEmpty());
+    QTRY_COMPARE(view->state(), ActivityDetailModel::Ready);
 }
 
 void TransactionActivityModelTests::exposesParentsAndActionsWithoutAllocatingFees()
@@ -1751,7 +1762,6 @@ void TransactionActivityModelTests::exposesParentsAndActionsWithoutAllocatingFee
 
     const int reads = f.state->locked()->status_reads + f.state->locked()->label_reads + f.state->locked()->snapshots;
     for (auto role : source->roleNames().keys()) source->data(row, role);
-    QCOMPARE(source->transactionDetails(Id(batch)).value("actions").toList(), actions);
     QCOMPARE(f.state->locked()->status_reads + f.state->locked()->label_reads + f.state->locked()->snapshots, reads);
     f.wallet->setDisplayUnit(3);
     Wait(source);
@@ -2311,7 +2321,7 @@ void TransactionActivityModelTests::associatesRequestsPerOutputAndUpdatesLive()
     QCOMPARE(actions[0].toMap().value("paymentRequests").toList().size(), 1);
     QVERIFY(actions[1].toMap().value("paymentRequests").toList().isEmpty());
     QCOMPARE(actions[0].toMap().value("label").toString(), QString("Rent"));
-    QCOMPARE(source->transactionDetails(Id(tx)).value("paymentRequests").toList().size(), 1);
+    QCOMPARE(Find(*source, Id(tx)).data(Model::PaymentRequestsRole).toList().size(), 1);
     Proxy proxy;
     proxy.setSourceModel(source);
     proxy.setTypeFilter(Proxy::PaymentRequest);
@@ -2364,18 +2374,18 @@ void TransactionActivityModelTests::usesPrivateRequestNotesWithoutChangingStored
     WaitProxy(proxy);
     QCOMPARE(proxy.rowCount(), 1);
     WaitProxy(proxy);
-    QCOMPARE(source->transactionDetails(Id(tx)).value("label").toString(), QString("Private September rent"));
+    QCOMPARE(Find(*source, Id(tx)).data(Model::LabelRole).toString(), QString("Private September rent"));
 
     // Clearing a note must not revive the public name or address-book label.
     request.recipient.noteSelf.clear();
     f.request(request);
     WaitProxy(proxy);
     QCOMPARE(proxy.rowCount(), 0);
-    const auto details = source->transactionDetails(Id(tx));
+    const auto tx_row = Find(*source, Id(tx));
     WaitProxy(proxy);
-    QVERIFY(details.value("label").toString().isEmpty());
+    QVERIFY(tx_row.data(Model::LabelRole).toString().isEmpty());
     WaitProxy(proxy);
-    QVERIFY(details.value("actions").toList()[0].toMap().value("label").toString().isEmpty());
+    QVERIFY(tx_row.data(Model::ActionsRole).toList()[0].toMap().value("label").toString().isEmpty());
     source->refreshStatuses();
     Wait(source);
     source->reload();
@@ -2402,7 +2412,6 @@ void TransactionActivityModelTests::usesPrivateRequestNotesWithoutChangingStored
     auto* plain = unnamed.model();
     Wait(plain);
     QCOMPARE(plain->index(0).data(Model::LabelRole).toString(), QString("Rent Alice"));
-    QCOMPARE(plain->transactionDetails(Id(tx)).value("label").toString(), QString("Rent Alice"));
     QVERIFY(!plain->index(0).data(Model::HasPaymentRequestRole).toBool());
 }
 
@@ -2476,7 +2485,7 @@ void TransactionActivityModelTests::sharesAddressAssociationsWithoutDuplicatingP
     f.request(Request(2, Address(tx), "Second", 0));
     auto* source = f.model();
     QCOMPARE(source->rowCount(), 1);
-    QCOMPARE(source->transactionDetails(Id(tx)).value("paymentRequests").toList().size(), 2);
+    QCOMPARE(Find(*source, Id(tx)).data(Model::PaymentRequestsRole).toList().size(), 2);
     for (const auto& action : source->index(0).data(Model::ActionsRole).toList()) {
         QCOMPARE(action.toMap().value("paymentRequests").toList().size(), 2);
     }

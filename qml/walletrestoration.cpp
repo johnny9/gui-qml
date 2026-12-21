@@ -387,7 +387,6 @@ void Service::performed(std::optional<NativeResult> value)
     if (!value) { complete(Phase::Uncertain, Failure::Exception, Text("Core did not report whether the wallet action finished.")); return; }
     { std::lock_guard lock{m_mutex};
         auto current = std::move(*value);
-        m_history.push_back(current);
         if (m_reload_only && !m_actual.error.isEmpty()) Append(current.warnings, Text("Opening the wallet did not finish earlier. The copied wallet is now open; no backup was copied again.") + QLatin1Char('\n') + m_actual.error);
         if (!m_actual.warnings.isEmpty()) { auto warnings = m_actual.warnings; Append(warnings, current.warnings); current.warnings = std::move(warnings); }
         for (const auto& path : m_actual.recovery) if (!current.recovery.contains(path)) current.recovery.push_back(path);

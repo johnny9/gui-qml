@@ -5,7 +5,6 @@
 #include <qml/execution.h>
 #include <qml/offguideleter.h>
 #include <qml/models/activitysnapshot.h>
-#include <qml/models/feereadstate.h>
 #include <qml/walletlifecyclestate.h>
 #include <test/mocks/manualexecutionenvironment.h>
 #include <test/mocks/manualexecutor.h>
@@ -1194,30 +1193,6 @@ private Q_SLOTS:
         QVERIFY(env.step(WorkerKind::Control));
         QCOMPARE(released, 1);
         QVERIFY(env.quiescent());
-    }
-    void feeDecisionGuardsAndTerminalClose()
-    {
-        FeeReadState state;
-        using K = FeeReadState::Kind;
-        using P = FeeReadState::Phase;
-        QCOMPARE(state.phase(), P::Idle);
-        QVERIFY(!state.apply({K::Complete, {1}}));
-        QVERIFY(state.apply({K::Invalidate, {1}}));
-        QVERIFY(!state.apply({K::Invalidate, {1}}));
-        QVERIFY(!state.apply({K::Dispatch, {1}}));
-        QVERIFY(state.apply({K::Dispatch, {2}}));
-        QCOMPARE(state.phase(), P::Reading);
-        QVERIFY(!state.apply({K::Complete, {1}}));
-        QVERIFY(state.apply({K::Invalidate, {3}}));
-        QCOMPARE(state.phase(), P::Idle);
-        QVERIFY(!state.apply({K::Complete, {2}}));
-        QVERIFY(state.apply({K::Dispatch, {4}}));
-        QVERIFY(state.apply({K::Complete, {4}}));
-        QVERIFY(!state.apply({K::Complete, {4}}));
-        QVERIFY(!state.apply({static_cast<K>(255), {5}}));
-        QVERIFY(state.apply({K::Close, {}}));
-        QCOMPARE(state.phase(), P::Closed);
-        for (auto kind : {K::Invalidate, K::Dispatch, K::Complete, K::Close}) QVERIFY(!state.apply({kind, {6}}));
     }
 };
 

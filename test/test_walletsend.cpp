@@ -1473,7 +1473,6 @@ private Q_SLOTS:
             walletsend::Record::NotFound, walletsend::Record::NotFound, walletsend::Record::Unknown};
         QCOMPARE(result.record, expected_record[scenario]);
         QCOMPARE(result.candidate->GetHash(), result.committed->GetHash());
-        QCOMPARE(result.relay, walletsend::Relay::Unknown);
         QCOMPARE(f.wallet->commits, 1); QCOMPARE(f.wallet->status_reads, 1);
     }
     void sweepConsentAndPasswordContinuationRetainOneReviewedOperation()

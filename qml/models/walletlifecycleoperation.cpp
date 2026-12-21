@@ -292,10 +292,6 @@ WalletActionResult WalletLifecycleOperation::cancel()
     if (m_closed || !canCancel()) return reject("cancel", tr("This wallet change has already started and cannot be cancelled."));
     m_owner->cancel(); return {operationId() + QStringLiteral(":cancel"), true, {}};
 }
-WalletActionResult WalletLifecycleOperation::retry()
-{
-    return reject("retry", tr("Edit the creation form and submit a new operation. A created wallet must not be created again."));
-}
 WalletActionResult WalletLifecycleOperation::recheck()
 {
     if (!canRecheck() || !m_services.native.creation_guard->request(m_request.id)) return reject("recheck", tr("This result cannot be checked now."));

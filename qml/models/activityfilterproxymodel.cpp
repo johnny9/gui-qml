@@ -64,30 +64,17 @@ struct ActivityFilterProxyModel::Parameters {
     bool operator==(const Parameters&) const = default;
 };
 struct ActivityFilterProxyModel::State {
-    enum class UpdateStep {
-        PrepareRows,
-        DiffRows,
-        Complete,
-    };
     std::shared_ptr<const activityview::Hold> input, previous, previous_input;
     std::shared_ptr<activityview::Snapshot> result;
     activityview::Tree tree;
     std::vector<activityview::Patch> patches;
-    activityview::Map<activityview::SharedRow> target_by_key;
-    activityview::Map<bool> target_ids;
-    activityview::Map<activityview::SharedRow>::const_iterator next, target_it;
-    int old_rank{0};
-    bool prefer_insert{true};
     Parameters parameters;
     CAmount available{0}, pending{0};
     QString pending_text, error;
-    UpdateStep step{UpdateStep::PrepareRows};
-    size_t changed_position{0};
     WorkReport work;
     void clear() {
         input.reset(); previous.reset(); previous_input.reset(); result.reset(); tree.reset();
-        patches.clear(); target_by_key.clear(); target_ids.clear(); parameters = {};
-        next = target_it = {}; old_rank = 0; prefer_insert = true;
+        patches.clear(); parameters = {};
     }
 };
 struct ActivityFilterProxyModel::SharedState {
@@ -112,7 +99,8 @@ struct ActivityFilterProxyModel::Job {
     execution::SubmitResult post(std::function<void()> work, std::function<void(std::exception_ptr)> failed)
     {
         if (!opening->updatesOpen()) return {execution::Rejection::Closed};
-        const bool accepted = opening->utilityQueue()->post([work = std::move(work), failed = std::move(failed)] {
+        const auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue();
+        const bool accepted = queue && queue->post([work = std::move(work), failed = std::move(failed)] {
             try { work(); } catch (...) { if (failed) failed(std::current_exception()); }
         });
         return {accepted ? execution::Rejection::None : execution::Rejection::Transport};
@@ -349,110 +337,96 @@ void ActivityFilterProxyModel::patchRow(State& owner, const QString& id, activit
 void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
 {
     if (job->cancelled->load()) return;
-    using Step = State::UpdateStep;
     auto& owner = *job->owner;
-    if (!owner.result) {
-        if (owner.parameters.date == DateAll || owner.parameters.date == CustomRange) owner.parameters.today = {};
-        owner.parameters.search = owner.parameters.search.trimmed();
-        // Grouped display addresses are canonicalized only after validation.
-        // Ordinary notes retain their internal whitespace semantics.
-        if (owner.input->snapshot->canonical_address) owner.parameters.search = owner.input->snapshot->canonical_address(owner.parameters.search);
-        owner.result = std::make_shared<activityview::Snapshot>(); owner.result->revision = job->generation;
-        owner.result->canonical_address = owner.input->snapshot->canonical_address;
-        owner.result->opening = owner.input->snapshot->opening; owner.result->raw = owner.input->snapshot->raw;
-        owner.result->display_context = std::make_shared<const Parameters>(owner.parameters);
-        owner.tree = owner.previous ? owner.previous->snapshot->tree : activityview::Tree{};
-        const auto policy = owner.previous && owner.previous->snapshot->display_context
-            ? std::static_pointer_cast<const Parameters>(owner.previous->snapshot->display_context) : nullptr;
-        owner.work.delta = policy && *policy == owner.parameters && owner.previous_input &&
-            owner.input->snapshot->delta_base.lock() == owner.previous_input->snapshot && owner.input->snapshot->statistics_valid;
-        if (owner.work.delta) {
+    if (owner.parameters.date == DateAll || owner.parameters.date == CustomRange) owner.parameters.today = {};
+    owner.parameters.search = owner.parameters.search.trimmed();
+    // Grouped display addresses are canonicalized only after validation.
+    // Ordinary notes retain their internal whitespace semantics.
+    if (owner.input->snapshot->canonical_address) owner.parameters.search = owner.input->snapshot->canonical_address(owner.parameters.search);
+    owner.result = std::make_shared<activityview::Snapshot>(); owner.result->revision = job->generation;
+    owner.result->canonical_address = owner.input->snapshot->canonical_address;
+    owner.result->opening = owner.input->snapshot->opening; owner.result->raw = owner.input->snapshot->raw;
+    owner.result->display_context = std::make_shared<const Parameters>(owner.parameters);
+    owner.tree = owner.previous ? owner.previous->snapshot->tree : activityview::Tree{};
+    const auto policy = owner.previous && owner.previous->snapshot->display_context
+        ? std::static_pointer_cast<const Parameters>(owner.previous->snapshot->display_context) : nullptr;
+    owner.work.delta = policy && *policy == owner.parameters && owner.previous_input &&
+        owner.input->snapshot->delta_base.lock() == owner.previous_input->snapshot && owner.input->snapshot->statistics_valid;
+    if (owner.work.delta) {
+        owner.result->rows = owner.previous->snapshot->rows;
+        owner.result->order_keys = owner.previous->snapshot->order_keys;
+    }
+    size_t used{0}; ++owner.work.turns;
+    if (owner.work.delta) {
+        for (const auto& id : owner.input->snapshot->changed_ids) {
+            if (job->cancelled->load()) return;
+            const auto found = owner.input->snapshot->rows.find(id);
+            ++used; ++owner.work.examined;
+            activityview::SharedRow prepared;
+            if (found != owner.input->snapshot->rows.end() && matches(*found->second, owner.parameters)) {
+                prepared = std::make_shared<const Row>(present(*found->second, owner.parameters)); ++owner.work.prepared;
+            }
+            patchRow(owner, id, std::move(prepared));
+        }
+    } else {
+        activityview::Map<activityview::SharedRow> target_by_key;
+        activityview::Map<bool> target_ids;
+        for (const auto& [id, row] : owner.input->snapshot->rows) {
+            if (job->cancelled->load()) return;
+            ++used; ++owner.work.examined;
+            owner.available = std::max(owner.available, Magnitude(row->value(A::NetAmountSatRole).toLongLong()));
+            if (!matches(*row, owner.parameters)) continue;
+            auto presented = std::make_shared<const Row>(present(*row, owner.parameters));
+            const auto key = orderKey(*presented);
+            target_by_key.emplace(key, std::move(presented));
+            target_ids.emplace(id, true);
+            ++owner.work.prepared;
+        }
+        if (owner.previous && owner.previous->snapshot) {
             owner.result->rows = owner.previous->snapshot->rows;
             owner.result->order_keys = owner.previous->snapshot->order_keys;
         }
-        owner.next = owner.input->snapshot->rows.begin();
-    }
-    size_t used{0}; ++owner.work.turns;
-    while (owner.step != Step::Complete) {
-        if (job->cancelled->load()) return;
-        if (owner.step == Step::PrepareRows) {
-            if (owner.work.delta) {
-                if (owner.changed_position == owner.input->snapshot->changed_ids.size()) {
-                    owner.step = Step::Complete;
-                    continue;
-                }
-                const auto& id = owner.input->snapshot->changed_ids[owner.changed_position++];
-                const auto found = owner.input->snapshot->rows.find(id);
-                ++used; ++owner.work.examined;
-                activityview::SharedRow prepared;
-                if (found != owner.input->snapshot->rows.end() && matches(*found->second, owner.parameters)) {
-                    prepared = std::make_shared<const Row>(present(*found->second, owner.parameters)); ++owner.work.prepared;
-                }
-                patchRow(owner, id, std::move(prepared));
-            } else {
-                if (owner.next == owner.input->snapshot->rows.end()) {
-                    if (owner.previous && owner.previous->snapshot) {
-                        owner.result->rows = owner.previous->snapshot->rows;
-                        owner.result->order_keys = owner.previous->snapshot->order_keys;
-                    }
-                    owner.old_rank = 0;
-                    owner.target_it = owner.target_by_key.begin();
-                    owner.prefer_insert = true;
-                    owner.step = Step::DiffRows;
-                    continue;
-                }
-                const auto& [id, row] = *owner.next++; ++used; ++owner.work.examined;
-                owner.available = std::max(owner.available, Magnitude(row->value(A::NetAmountSatRole).toLongLong()));
-                if (!matches(*row, owner.parameters)) continue;
-                auto presented = std::make_shared<const Row>(present(*row, owner.parameters));
-                const auto key = orderKey(*presented);
-                owner.target_by_key.emplace(key, std::move(presented));
-                owner.target_ids.emplace(id, true);
-                ++owner.work.prepared;
-            }
-        } else if (owner.step == Step::DiffRows) {
-            const auto prev_tree = owner.previous && owner.previous->snapshot
-                ? owner.previous->snapshot->tree : activityview::Tree{};
-            const int prev_size = activityview::Size(prev_tree);
+        const auto prev_tree = owner.previous && owner.previous->snapshot
+            ? owner.previous->snapshot->tree : activityview::Tree{};
+        const int prev_size = activityview::Size(prev_tree);
+        int old_rank{0};
+        auto target_it = target_by_key.begin();
+        bool prefer_insert{true};
+        while (true) {
+            if (job->cancelled->load()) return;
             const activityview::Node* obsolete{nullptr};
-            while (owner.old_rank < prev_size) {
-                const auto* node = activityview::At(prev_tree, owner.old_rank);
+            while (old_rank < prev_size) {
+                const auto* node = activityview::At(prev_tree, old_rank);
                 const auto id = node->row->value(A::IdRole).toString();
-                if (!owner.target_ids.contains(id)) {
+                if (!target_ids.contains(id)) {
                     obsolete = node;
                     break;
                 }
-                ++owner.old_rank;
+                ++old_rank;
                 ++used;
             }
-            while (owner.target_it != owner.target_by_key.end()) {
-                const auto& target_row = owner.target_it->second;
+            while (target_it != target_by_key.end()) {
+                const auto& target_row = target_it->second;
                 const auto id = target_row->value(A::IdRole).toString();
                 const auto existing = owner.result->rows.find(id);
                 if (existing == owner.result->rows.end() || *existing->second != *target_row) break;
-                ++owner.target_it;
+                ++target_it;
                 ++used;
             }
-            const bool has_target = owner.target_it != owner.target_by_key.end();
-            if (!obsolete && !has_target) {
-                owner.step = Step::Complete;
-                continue;
-            }
-            // Interleave top-of-list target inserts/updates with obsolete
-            // removals starting with a target row, so switching between
-            // disjoint filters populates visible rows before draining to zero.
-            if (has_target && (!obsolete || owner.prefer_insert)) {
-                const auto target_row = owner.target_it->second;
+            const bool has_target = target_it != target_by_key.end();
+            if (!obsolete && !has_target) break;
+            if (has_target && (!obsolete || prefer_insert)) {
+                const auto target_row = target_it->second;
                 const auto id = target_row->value(A::IdRole).toString();
-                ++owner.target_it;
+                ++target_it;
                 ++used;
-                if (obsolete) owner.prefer_insert = false;
+                if (obsolete) prefer_insert = false;
                 patchRow(owner, id, target_row);
             } else {
                 const auto id = obsolete->row->value(A::IdRole).toString();
-                ++owner.old_rank;
+                ++old_rank;
                 ++used;
-                if (has_target) owner.prefer_insert = true;
+                if (has_target) prefer_insert = true;
                 patchRow(owner, id, {});
             }
         }
@@ -468,8 +442,6 @@ void ActivityFilterProxyModel::step(const std::shared_ptr<Job>& job)
     // A committed frame must not retain the preceding frame's cleanup
     // hold and form an ever-growing history of owners.
     owner.previous.reset(); owner.previous_input.reset();
-    owner.target_by_key.clear(); owner.target_ids.clear();
-    owner.next = owner.target_it = {};
     job->shared_state->publish(job);
 }
 void ActivityFilterProxyModel::receive()
@@ -903,8 +875,9 @@ bool ActivityFilterProxyModel::copyRowMenuRawTransaction()
         }, Qt::QueuedConnection);
     };
     const auto work = [lifetime, txid] { return std::make_shared<const QString>(lifetime->value->snapshot->snapshot->raw(txid)); };
-    if (!opening->updatesOpen()) return false;
-    return opening->utilityQueue()->post([work, complete] {
+    const auto queue = opening->ioQueue() ? opening->ioQueue() : opening->utilityQueue();
+    if (!opening->updatesOpen() || !queue) return false;
+    return queue->post([work, complete] {
         try { complete(work()); } catch (...) { complete({}); }
     });
 }

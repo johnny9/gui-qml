@@ -44,7 +44,6 @@ public:
         //! The controller's placeholder for "no wallet".
         WalletModel* empty_wallet{nullptr};
         std::shared_ptr<execution::WorkerQueue> utility;
-        std::shared_ptr<execution::WorkerQueue> outcomes;
     };
     WalletNamesController(Services services, QObject* parent);
 

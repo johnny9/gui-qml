@@ -53,7 +53,6 @@ public:
                        quint64 revision, std::shared_ptr<const void> anchor = {}, int display_unit = 0);
     void clearSource();
     void close();
-    void retryUpdates() {}
     QObject* context() const { return m_context; }
     quint64 revision() const { return m_revision; }
     bool pending() const { return !*m_closed && m_snapshot_task && m_snapshot_task->busy(); }

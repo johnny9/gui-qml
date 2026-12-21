@@ -9,10 +9,8 @@
 
 #include <consensus/amount.h>
 
-#include <optional>
-#include <string>
-#include <vector>
 #include <memory>
+#include <optional>
 
 #include <QAbstractListModel>
 #include <QHash>
@@ -50,24 +48,16 @@ public:
 
     int count() const;
 
-    // The production owner prepares order, indices and display roles on Domain.
-    // Return the replaced reference so the caller can close it off GUI.
     std::shared_ptr<const walletrequests::Snapshot> setSnapshot(std::shared_ptr<const walletrequests::Snapshot> snapshot);
     std::shared_ptr<const walletrequests::Snapshot> snapshot() const { return m_snapshot; }
-    std::shared_ptr<const walletrequests::Snapshot> releaseSnapshot(); // silent close transfer
+    std::shared_ptr<const walletrequests::Snapshot> releaseSnapshot();
     const walletrequests::Record* preparedEntry(const QString& request_id) const;
     Q_INVOKABLE QString firstRequestIdForAddress(const QString& address) const;
 
-    void setEntries(std::vector<QmlRecentRequestEntry>&& entries);
-    void prependOrReplace(const QmlRecentRequestEntry& entry);
-    bool removeByRequestId(const QString& request_id);
     QVariantList matchingEntriesForAddress(const QString& address) const;
-
     std::optional<QmlRecentRequestEntry> entryById(const QString& request_id) const;
     int64_t maxId() const;
 
-    static std::vector<QmlRecentRequestEntry> DeserializeEntries(const std::vector<std::string>& blobs);
-    static std::string SerializeEntry(const QmlRecentRequestEntry& entry);
     static QString BuildBitcoinUri(const QString& address, CAmount amount_sats, const QString& label, const QString& message);
     static QString FormatAmountBtc(CAmount amount_sats);
 
@@ -75,17 +65,9 @@ Q_SIGNALS:
     void countChanged();
 
 private:
-    void rebuildIndex();
-    QHash<int64_t, int> m_row_by_id;
-    QHash<QString, std::vector<int64_t>> m_ids_by_address;
-    int indexOfId(int64_t id) const;
-    QVariant dataForEntry(const QmlRecentRequestEntry& entry, int role) const;
-    QVariantMap entryMap(const QmlRecentRequestEntry& entry) const;
     QVariant dataForRecord(const walletrequests::Record& record, int role) const;
     QVariantMap recordMap(const walletrequests::Record& record) const;
     std::shared_ptr<const walletrequests::Snapshot> m_snapshot;
-
-    std::vector<QmlRecentRequestEntry> m_entries;
 };
 
 #endif // BITCOIN_QML_MODELS_RECEIVEREQUESTHISTORYMODEL_H

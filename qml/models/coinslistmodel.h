@@ -85,7 +85,6 @@ public:
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post);
     void setFilterDebounceMs(int ms) { m_filter_debounce_ms = ms; }
     void close();
-    void retryUpdates() {}
     QString readError() const { return m_read_error; }
     QString lockError() const { return m_lock_error; }
     bool lockPending() const { return !m_lock_queue.empty(); }

@@ -102,7 +102,6 @@ private:
     mutable std::mutex m_mutex;
     walletcreation::Snapshot m_snapshot;
     NativeResult m_actual;
-    std::vector<NativeResult> m_history; // Immutable Native attempt results, no backend handles.
     Info m_info;
     QString m_target;
     secretinput::Captured m_secret;

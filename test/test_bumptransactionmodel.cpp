@@ -980,7 +980,6 @@ private Q_SLOTS:
             walletbump::Submission::Unknown, walletbump::Submission::Unknown, walletbump::Submission::Unknown};
         QCOMPARE(result->record, expected_record[scenario]);
         QCOMPARE(result->submission, expected_submission[scenario]);
-        QCOMPARE(result->relay, walletbump::Relay::Unknown);
         QCOMPARE(fixture.model->walletRecordState(), static_cast<BumpTransactionModel::WalletRecordState>(expected_record[scenario]));
         QCOMPARE(fixture.model->walletSubmissionState(), static_cast<BumpTransactionModel::WalletSubmissionState>(expected_submission[scenario]));
         QCOMPARE(fixture.model->relayState(), BumpTransactionModel::RelayUnknown);

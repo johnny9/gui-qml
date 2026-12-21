@@ -698,7 +698,7 @@ void RpcConsoleModel::clear()
     if (m_stopping) return;
     if (m_output_generation == std::numeric_limits<quint64>::max()) { close(); return; }
     ++m_output_generation;
-    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));
+    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending));
     m_pending_rows.clear();
     if (m_last_command_context && m_last_command_context->target == RpcCommandContext::Target::Wallet) m_last_command_context.reset();
     resetHistoryNavigation(); // Clear retains only the redacted recall inventory.
@@ -811,7 +811,7 @@ void RpcConsoleModel::onResultReady()
             completion_changed = true;
         }
         if (event.rows) {
-            if (!event.command_id || event.generation == m_output_generation) m_pending_rows.push_back({std::move(event.rows), 0});
+            if (!event.command_id || event.generation == m_output_generation) m_pending_rows.push_back(std::move(event.rows));
             else cleanupOutput(std::move(event.rows));
         }
     }
@@ -826,7 +826,7 @@ void RpcConsoleModel::onResultReady()
                 catch (...) {}
                 const auto message = outcome == RpcCommandResult::Outcome::NotStarted
                     ? tr("The command did not start.") : tr("The command may not have finished. Check its effects before running it again.");
-                if (m_output_generation == m_command_generation) m_pending_rows.push_back({SplitRows({}, CMD_ERROR, message, m_command_id, m_output_generation, m_command_context), 0});
+                if (m_output_generation == m_command_generation) m_pending_rows.push_back(SplitRows({}, CMD_ERROR, message, m_command_id, m_output_generation, m_command_context));
             }
         }
     }
@@ -847,11 +847,11 @@ void RpcConsoleModel::appendPendingRows()
     if (m_stopping) return;
     Rows staged;
     while (!m_pending_rows.empty()) {
-        auto next = std::move(m_pending_rows.front());
+        auto rows = std::move(m_pending_rows.front());
         m_pending_rows.pop_front();
-        if (next.rows) {
-            for (int row = next.offset; row < next.rows->size(); ++row) staged.append(next.rows->at(row));
-            cleanupOutput(std::move(next.rows));
+        if (rows) {
+            for (const auto& entry : *rows) staged.append(entry);
+            cleanupOutput(std::move(rows));
         }
     }
     const QPointer<RpcConsoleModel> observer{this};
@@ -870,7 +870,7 @@ void RpcConsoleModel::close()
     if (std::exchange(m_stopping, true)) return;
     { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true;
       if (m_shared->commands) m_shared->disposed.push_back(std::exchange(m_shared->commands, {})); }
-    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending.rows));
+    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending));
     m_pending_rows.clear();
     cleanupOutput(m_output_model.releaseRows(false));
     cleanupOutput(std::make_shared<const QStringList>(std::exchange(m_available_commands, {})));

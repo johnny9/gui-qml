@@ -58,7 +58,6 @@ public:
     void setOpening(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                     std::shared_ptr<execution::WorkerQueue> outcomes = {});
     void close();
-    void retryUpdates() {}
     void setSecurityStateChangedFn(SecurityStateChangedFn fn);
 
     QString signingError() const { return m_signing_error; }

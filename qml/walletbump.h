@@ -30,7 +30,6 @@ struct Prepared {
 enum class Error { None, Invalid, InvalidId, Ineligible, Unavailable, Create, NeedsUnlock, IncorrectPassphrase, Sign, Changed, InvalidSignature, Policy, RelockFailed, Commit, Uncertain };
 enum class Record { Unknown, NotFound, Recorded };
 enum class Submission { Unknown, Mempool, Confirmed, NotInMempool, Conflicted, Abandoned };
-enum class Relay { Unknown };
 struct Preparation { Error error{Error::None}; QString message; std::shared_ptr<const Prepared> review; };
 struct Commit {
     Error error{Error::None};
@@ -38,7 +37,6 @@ struct Commit {
     bool committed{false}, relock_failed{false};
     Record record{Record::Unknown};
     Submission submission{Submission::Unknown};
-    Relay relay{Relay::Unknown};
     Txid original, txid;
     // Captured before invoking commit. A false return or exception can follow
     // partial effects; rechecking these identities never repeats the write.

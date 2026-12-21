@@ -135,37 +135,15 @@ bool IsPollOnly(const activityreader::Work& work)
 } // namespace
 
 struct TransactionActivityModel::State {
-    enum class UpdateStep {
-        Initialize,
-        IndexRequests,
-        BuildTransactionRows,
-        BuildRequestRows,
-        SyncRows,
-        RemoveMissingRows,
-        PrepareRowPatches,
-        Complete,
-    };
     std::shared_ptr<const Snapshot> input, result;
     std::shared_ptr<const activityview::Hold> previous;
     std::shared_ptr<const walletrequests::Snapshot> requests;
     std::shared_ptr<const activityview::Snapshot> view;
-    std::shared_ptr<const QVariantMap> preview;
-    std::shared_ptr<const activityview::Snapshot> preview_view;
-    std::shared_ptr<const QString> copied;
     std::vector<activityview::Patch> patches;
-    QMap<QString, QVariantList> request_matches;
-    QSet<QString> fulfilled;
-    QMap<QString, Record>::const_iterator next_record;
-    activityview::Map<activityview::SharedRow>::const_iterator next_row;
-    activityview::Map<activityview::SharedRow>::const_iterator previous_row, new_row;
-    std::shared_ptr<activityview::Snapshot> building;
-    activityview::Tree tree;
-    size_t request_position{0};
-    UpdateStep step{UpdateStep::Initialize};
     bool counts_changed{false};
     QString error;
     void clear() {
-        input.reset(); result.reset(); previous.reset(); requests.reset(); view.reset(); preview.reset(); preview_view.reset(); copied.reset(); patches.clear(); request_matches.clear(); fulfilled.clear(); building.reset(); tree.reset(); previous_row = new_row = next_row = {};
+        input.reset(); result.reset(); previous.reset(); requests.reset(); view.reset(); patches.clear();
     }
 };
 struct TransactionActivityModel::Job {
@@ -175,22 +153,21 @@ struct TransactionActivityModel::Job {
     std::shared_ptr<SharedState> shared_state;
     std::shared_ptr<std::atomic_bool> cancelled;
     Work work;
-    QString selected;
     int unit{0};
-    quint64 generation{0}, detail_generation{0}, snapshot_generation{0}, revision{0}, native_revision{0};
+    quint64 generation{0}, snapshot_generation{0}, revision{0}, native_revision{0};
     bool poll_only{false};
     ~Job() { owner.reset(); hold_guard.reset(); }
 };
 struct TransactionActivityModel::SharedState {
     std::mutex mutex;
     bool closed{false};
-    std::shared_ptr<Job> preview, ready, entry;
+    std::shared_ptr<Job> ready;
     std::function<void()> notify;
-    void publish(std::shared_ptr<Job> job, bool is_preview = false) {
+    void publish(std::shared_ptr<Job> job) {
         {
             std::lock_guard lock{mutex};
             if (closed) return;
-            (is_preview ? preview : ready) = std::move(job);
+            ready = std::move(job);
         }
         try { notify(); } catch (...) { /* The retained result can be consumed by the next GUI poll or close. */ }
     }
@@ -241,22 +218,20 @@ void TransactionActivityModel::close()
 {
     if (std::exchange(m_stopped, true)) return;
     m_services.cancel_poll(); m_cancelled->store(true);
-    std::shared_ptr<Job> preview, ready, entry;
-    { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; preview = std::exchange(m_shared->preview, {}); ready = std::exchange(m_shared->ready, {}); entry = std::exchange(m_shared->entry, {}); }
+    std::shared_ptr<Job> ready;
+    { std::lock_guard lock{m_shared->mutex}; m_shared->closed = true; ready = std::exchange(m_shared->ready, {}); }
     finishClose();
 }
 void TransactionActivityModel::finishClose()
 {
     if (m_in_model_update) return;
     // Every large reference is dropped before its pre-reserved native hold.
-    m_detail_inputs.setSnapshot({}, true); m_detail_outputs.setSnapshot({}, true);
-    m_detail_actions.setSnapshot({}, true); m_raw_lines.setSnapshot({}, true); m_entry_document.setSnapshot({}, true); m_entry_active.reset();
-    m_root.reset(); m_core_state.reset(); m_core_hold.reset(); m_preview.reset(); m_detail_hold.reset(); m_published.reset(); m_active.reset();
+    m_root.reset(); m_core_state.reset(); m_core_hold.reset(); m_published.reset(); m_active.reset();
 }
 void TransactionActivityModel::stop()
 {
     if (m_stopped) return;
-    close(); m_loading = m_details_loading = m_poll_only = false;
+    close(); m_loading = m_poll_only = false;
     Q_EMIT loadingChanged();
 }
 void TransactionActivityModel::reload()
@@ -298,53 +273,6 @@ void TransactionActivityModel::setDisplayUnit(int unit)
     m_display_unit = unit; rebuildRows();
 }
 void TransactionActivityModel::rebuildRows() { if (!m_stopped) { ++m_snapshot_generation; m_pending.refresh_rows = true; schedule(); } }
-void TransactionActivityModel::requestTransactionDetails(const QString& txid)
-{
-    if (m_stopped || (!txid.isEmpty() && txid.size() != 64)) return;
-    ++m_detail_generation;
-    ++m_reader_revisions.details;
-    const QPointer<TransactionActivityModel> observer{this};
-    if (m_detail_txid != txid) {
-        m_preview.reset(); m_detail_hold.reset();
-        if (!publishDetailModels()) return;
-        m_entry_document.setSnapshot({}); if (!observer || m_stopped) return; m_entry_active.reset();
-    }
-    m_detail_txid = txid; m_details_loading = !txid.isEmpty();
-    m_pending.details = !txid.isEmpty(); m_pending.refresh_rows = true;
-    schedulePreview(); schedule(); if (observer && !m_stopped) Q_EMIT transactionDetailsChanged();
-}
-bool TransactionActivityModel::publishDetailModels()
-{
-    const QPointer<TransactionActivityModel> observer{this};
-    m_detail_inputs.setSnapshot(m_detail_hold); if (!observer || m_stopped) return false;
-    m_detail_outputs.setSnapshot(m_detail_hold); if (!observer || m_stopped) return false;
-    m_detail_actions.setSnapshot(m_detail_hold); if (!observer || m_stopped) return false;
-    m_raw_lines.setSnapshot(m_detail_hold); return observer && !m_stopped;
-}
-void TransactionActivityModel::schedulePreview()
-{
-    if (m_detail_txid.isEmpty() || !m_core_state || !m_published || !m_opening || !m_opening->available()) return;
-    auto owner = std::make_shared<State>(); auto held = m_opening->holdDeletion([owner] { owner->clear(); }); if (!held) return;
-    auto job = std::make_shared<Job>(); job->owner = owner; job->opening = m_opening; job->shared_state = m_shared; job->cancelled = m_cancelled;
-    job->hold_guard = std::move(held); job->selected = m_detail_txid; job->unit = m_display_unit;
-    job->detail_generation = m_detail_generation; job->snapshot_generation = m_snapshot_generation;
-    owner->input = m_core_state; owner->previous = m_published; owner->requests = m_wallet_model->receiveRequests()->snapshot();
-    m_opening->utilityQueue()->post([job] {
-        try {
-            if (job->cancelled->load()) return;
-            const auto& snapshot = *job->owner->input; const auto found = snapshot.records.constFind(job->selected);
-            const auto row = job->owner->previous->snapshot->rows.find(QStringLiteral("tx:") + job->selected);
-            if (found == snapshot.records.cend() || row == job->owner->previous->snapshot->rows.end()) return;
-            Snapshot value = snapshot; value.detail_txid = job->selected; value.raw_transaction.clear(); value.flow_resolved = false; value.can_bump = false;
-            interfaces::WalletTx cached{}; cached.tx = found->transaction; cached.debit = found->activity.wallet_debit;
-            cached.txin_is_mine = found->inputs_mine; cached.txout_is_mine = found->outputs_mine; cached.txout_is_change = found->outputs_change;
-            value.flow = BuildTransactionFlow(cached, {}, true);
-            auto view = std::make_shared<activityview::Snapshot>(); view->selected_txid = job->selected; view->raw = job->owner->previous->snapshot->raw;
-            prepareDetails(*view, buildDetails(job->selected, *row->second, value, job->owner->requests, job->unit, true), job->unit, *row->second);
-            job->owner->preview = view->selected_details; job->owner->preview_view = std::move(view); job->shared_state->publish(job, true);
-        } catch (...) {}
-    });
-}
 void TransactionActivityModel::schedule()
 {
     if (m_stopped || m_pending.empty()) return;
@@ -401,14 +329,15 @@ void TransactionActivityModel::startWork()
     auto job = std::make_shared<Job>();
     job->owner = owner; job->hold_guard = std::move(held);
     job->opening = m_opening; job->shared_state = m_shared; job->cancelled = m_cancelled;
-    job->work = std::exchange(m_pending, {}); job->work.revisions = m_reader_revisions; job->selected = m_detail_txid;
+    job->work = std::exchange(m_pending, {}); job->work.revisions = m_reader_revisions;
     job->poll_only = bool(m_published) && IsPollOnly(job->work);
-    job->unit = m_display_unit; job->generation = m_generation; job->detail_generation = m_detail_generation;
+    job->unit = m_display_unit; job->generation = m_generation;
     job->snapshot_generation = m_snapshot_generation; job->revision = ++m_work_revision;
     owner->input = m_core_state; owner->previous = m_published;
     owner->requests = m_wallet_model->receiveRequests()->snapshot();
     m_active = job; m_work_pending = true; m_poll_only = job->poll_only;
-    const bool accepted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job] {
+    const auto queue = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue();
+    const bool accepted = m_opening->updatesOpen() && queue && queue->post([job] {
         try { planned(job); }
         catch (...) { job->owner->error = tr("Activity planning could not be completed."); job->shared_state->publish(job); }
     });
@@ -419,29 +348,8 @@ void TransactionActivityModel::planned(const std::shared_ptr<Job>& job)
     auto& owner = *job->owner;
     if (job->cancelled->load() || !job->opening->available()) { owner.error = tr("This wallet opening is no longer available."); job->shared_state->publish(job); return; }
     Snapshot input = owner.input ? *owner.input : Snapshot{};
-    if (input.detail_txid != job->selected) { input.flow.clear(); input.raw_transaction.clear(); input.detail_labels.clear(); input.flow_resolved = false; }
-    input.detail_txid = job->selected;
     if (!input.history_loaded) job->work.reload = true;
-    if (job->work.details && !job->selected.isEmpty() && input.flow.isEmpty()) {
-        const auto found = input.records.constFind(job->selected);
-        if (found != input.records.cend()) {
-            interfaces::WalletTx cached{}; cached.tx = found->transaction; cached.debit = found->activity.wallet_debit;
-            cached.txin_is_mine = found->inputs_mine; cached.txout_is_mine = found->outputs_mine; cached.txout_is_change = found->outputs_change;
-            input.flow = BuildTransactionFlow(cached, {}, true); input.can_bump = false;
-            if (owner.previous && owner.previous->snapshot) {
-                const auto row = owner.previous->snapshot->rows.find(QStringLiteral("tx:") + job->selected);
-                if (row != owner.previous->snapshot->rows.end()) {
-                    auto view = std::make_shared<activityview::Snapshot>();
-                    view->raw = [snapshot = owner.input](const QString& id) { const auto found = snapshot->records.constFind(id); return found != snapshot->records.cend() && found->transaction ? QString::fromStdString(EncodeHexTx(*found->transaction)) : QString{}; };
-                    view->selected_txid = job->selected;
-                    prepareDetails(*view, buildDetails(job->selected, *row->second, input, owner.requests, job->unit, true), job->unit, *row->second);
-                    owner.preview = view->selected_details; owner.preview_view = std::move(view);
-                    job->shared_state->publish(job, true);
-                }
-            }
-        }
-    }
-    const bool needs_read = job->work.reload || job->work.labels || job->work.statuses || job->work.poll || job->work.details || !job->work.transactions.isEmpty();
+    const bool needs_read = job->work.reload || job->work.labels || job->work.statuses || job->work.poll || !job->work.transactions.isEmpty();
     if (!needs_read) { owner.result = std::make_shared<const Snapshot>(std::move(input)); project(job); return; }
     job->native_revision = job->opening->transactionRevision();
     const auto accepted = job->opening->read([job, input = std::move(input)](interfaces::Wallet& wallet) mutable {
@@ -459,214 +367,163 @@ void TransactionActivityModel::readCompleted(const std::shared_ptr<Job>& job)
 }
 void TransactionActivityModel::project(const std::shared_ptr<Job>& job)
 {
-    using Step = State::UpdateStep;
     auto& owner = *job->owner;
     if (job->cancelled->load()) return;
-    if (owner.step == Step::Initialize) {
-        if (!owner.result->rows_changed && !owner.result->details_changed && !job->work.refresh_rows && owner.previous) {
-            owner.view = owner.previous->snapshot;
-            owner.input.reset(); owner.previous.reset(); job->shared_state->publish(job); return;
-        }
-        owner.building = std::make_shared<activityview::Snapshot>();
-        owner.building->display_unit = job->unit;
-        auto detail_source = walletopening::DeleteOffGui<DetailSource>(job->opening,[&owner] {
-            return std::make_unique<DetailSource>(DetailSource{owner.result,owner.requests});
-        });
-        if (!detail_source) {
-            owner.error = tr("Activity could not be loaded right now. Try again after pending operations finish.");
-            job->shared_state->publish(job);
-            return;
-        }
-        owner.building->detail_source = std::move(detail_source);
-        owner.building->revision = job->revision; owner.building->opening = job->opening->identity();
-        if (owner.previous && owner.previous->snapshot) {
-            owner.building->delta_base = owner.previous->snapshot;
-            owner.building->rows = owner.previous->snapshot->rows;
-            owner.building->details = owner.previous->snapshot->details;
-        }
-        owner.building->canonical_address = [](const QString& search) {
-            auto compact = search; compact.remove(QLatin1Char(' '));
-            return IsValidDestination(DecodeDestination(compact.toStdString())) ? compact : search;
-        };
-        owner.building->raw = [snapshot = owner.result](const QString& txid) {
-            const auto found = snapshot->records.constFind(txid);
-            return found != snapshot->records.cend() && found->transaction ? QString::fromStdString(EncodeHexTx(*found->transaction)) : QString{};
-        };
-        owner.tree = owner.previous && owner.previous->snapshot ? owner.previous->snapshot->tree : activityview::Tree{};
-        owner.step = Step::IndexRequests;
+    if (!owner.result->rows_changed && !job->work.refresh_rows && owner.previous) {
+        owner.view = owner.previous->snapshot;
+        owner.input.reset(); owner.previous.reset(); job->shared_state->publish(job); return;
     }
-    while (owner.step < Step::Complete) {
+    auto building = std::make_shared<activityview::Snapshot>();
+    building->display_unit = job->unit;
+    auto detail_source = walletopening::DeleteOffGui<DetailSource>(job->opening, [&owner] {
+        return std::make_unique<DetailSource>(DetailSource{owner.result, owner.requests});
+    });
+    if (!detail_source) {
+        owner.error = tr("Activity could not be loaded right now. Try again after pending operations finish.");
+        job->shared_state->publish(job);
+        return;
+    }
+    building->detail_source = std::move(detail_source);
+    building->revision = job->revision; building->opening = job->opening->identity();
+    if (owner.previous && owner.previous->snapshot) {
+        building->delta_base = owner.previous->snapshot;
+        building->rows = owner.previous->snapshot->rows;
+    }
+    building->canonical_address = [](const QString& search) {
+        auto compact = search; compact.remove(QLatin1Char(' '));
+        return IsValidDestination(DecodeDestination(compact.toStdString())) ? compact : search;
+    };
+    building->raw = [snapshot = owner.result](const QString& txid) {
+        const auto found = snapshot->records.constFind(txid);
+        return found != snapshot->records.cend() && found->transaction ? QString::fromStdString(EncodeHexTx(*found->transaction)) : QString{};
+    };
+    auto tree = owner.previous && owner.previous->snapshot ? owner.previous->snapshot->tree : activityview::Tree{};
+
+    QMap<QString, QVariantList> request_matches;
+    if (owner.requests) {
+        for (const auto& request : owner.requests->records) {
+            if (job->cancelled->load()) return;
+            request_matches[request->display.address].append(RequestMap(*request));
+            if (!request->display.payment_received) building->request_uris.emplace(request->display.id, request->display.uri);
+        }
+    }
+    building->request_context = std::make_shared<const QMap<QString, QVariantList>>(request_matches);
+
+    QSet<QString> fulfilled;
+    const auto basis = owner.previous && owner.previous->snapshot->detail_source
+        ? std::static_pointer_cast<const DetailSource>(owner.previous->snapshot->detail_source) : nullptr;
+    const auto prior = owner.previous && owner.previous->snapshot->request_context
+        ? std::static_pointer_cast<const QMap<QString, QVariantList>>(owner.previous->snapshot->request_context) : nullptr;
+    for (auto it = owner.result->records.cbegin(); it != owner.result->records.cend(); ++it) {
         if (job->cancelled->load()) return;
-        if (owner.step == Step::IndexRequests) {
-            if (!owner.requests || owner.request_position == owner.requests->records.size()) {
-                owner.building->request_context = std::make_shared<const QMap<QString, QVariantList>>(owner.request_matches);
-                owner.next_record = owner.result->records.cbegin();
-                owner.step = Step::BuildTransactionRows;
-                continue;
-            }
-            const auto& request = owner.requests->records[owner.request_position++];
-            owner.request_matches[request->display.address].append(RequestMap(*request));
-            if (!request->display.payment_received) owner.building->request_uris.emplace(request->display.id, request->display.uri);
-        } else if (owner.step == Step::BuildTransactionRows) {
-            if (owner.next_record == owner.result->records.cend()) {
-                owner.request_position = 0;
-                owner.step = Step::BuildRequestRows;
-                continue;
-            }
-            const auto& record = owner.next_record.value();
-            ++owner.next_record;
-            const QString id = QStringLiteral("tx:") + record.activity.txid;
-            const auto cached = owner.building->rows.find(id);
-            const auto basis = owner.previous && owner.previous->snapshot->detail_source
-                ? std::static_pointer_cast<const DetailSource>(owner.previous->snapshot->detail_source) : nullptr;
-            bool reuse{false};
-            if (basis && owner.previous->snapshot->display_unit == job->unit && cached != owner.building->rows.end()) {
-                const auto old = basis->core->records.constFind(record.activity.txid);
-                reuse = old != basis->core->records.cend() && SameRowInput(old.value(), record);
-                if (reuse && basis->requests != owner.requests) {
-                    const auto prior = owner.previous->snapshot->request_context
-                        ? std::static_pointer_cast<const QMap<QString, QVariantList>>(owner.previous->snapshot->request_context) : nullptr;
-                    reuse = bool(prior);
-                    if (prior) for (const auto& action : record.activity.actions) {
-                        if (action.output_index >= 0 && action.direction != Direction::Send && action.amount > 0 &&
-                            prior->value(action.address) != owner.request_matches.value(action.address)) { reuse = false; break; }
-                    }
+        const auto& record = it.value();
+        const QString id = QStringLiteral("tx:") + record.activity.txid;
+        const auto cached = building->rows.find(id);
+        bool reuse{false};
+        if (basis && owner.previous->snapshot->display_unit == job->unit && cached != building->rows.end()) {
+            const auto old = basis->core->records.constFind(record.activity.txid);
+            reuse = old != basis->core->records.cend() && SameRowInput(old.value(), record);
+            if (reuse && basis->requests != owner.requests) {
+                reuse = bool(prior);
+                if (prior) for (const auto& action : record.activity.actions) {
+                    if (action.output_index >= 0 && action.direction != Direction::Send && action.amount > 0 &&
+                        prior->value(action.address) != request_matches.value(action.address)) { reuse = false; break; }
                 }
             }
-            if (reuse) {
-                if (cached->second->value(StatusKnownRole).toBool() && !cached->second->value(IsInactiveRole).toBool())
-                    for (const auto& request : cached->second->value(PaymentRequestsRole).toList()) owner.fulfilled.insert(request.toMap().value("requestId").toString());
-            } else {
-                const auto value = buildTransactionRow(record, owner.request_matches, job->unit, owner.fulfilled);
-                ++owner.building->transformed_rows;
-                if (cached == owner.building->rows.end() || *cached->second != value.second) {
-                    owner.building->rows.insert_or_assign(value.first, std::make_shared<const Row>(value.second));
-                    owner.building->changed_ids.push_back(value.first);
-                }
-            }
-        } else if (owner.step == Step::BuildRequestRows) {
-            if (!owner.requests || owner.request_position == owner.requests->records.size()) {
-                owner.next_row = owner.building->rows.begin();
-                owner.step = Step::SyncRows;
-                continue;
-            }
-            const auto row = buildRequestRow(RequestMap(*owner.requests->records[owner.request_position++]), job->unit, owner.fulfilled);
-            if (row) {
-                const auto cached = owner.building->rows.find(row->first);
-                if (cached == owner.building->rows.end() || *cached->second != row->second) {
-                    owner.building->rows.insert_or_assign(row->first, std::make_shared<const Row>(row->second));
-                    owner.building->changed_ids.push_back(row->first); ++owner.building->transformed_rows;
-                }
-            }
-        } else if (owner.step == Step::SyncRows) {
-            if (owner.next_row == owner.building->rows.end()) {
-                owner.building->selected_txid = job->selected;
-                const auto selected = owner.building->rows.find(QStringLiteral("tx:") + job->selected);
-                if (selected != owner.building->rows.end()) {
-                    prepareDetails(*owner.building, buildDetails(job->selected, *selected->second, *owner.result, owner.requests, job->unit, true), job->unit, *selected->second);
-                } else if (!job->selected.isEmpty()) owner.building->selected_details = std::make_shared<const QVariantMap>(QVariantMap{
-                    {"txid", job->selected}, {"detailsLoading", false}, {"detailsError", tr("This transaction is no longer available.")}});
-                if (owner.result->flow_resolved && !owner.result->detail_missing) owner.building->selected_raw = owner.result->raw_transaction;
-                if (owner.previous && owner.previous->snapshot) owner.previous_row = owner.previous->snapshot->rows.begin();
-                owner.step = Step::RemoveMissingRows;
-                continue;
-            }
-            const auto& [id, full] = *owner.next_row++;
-            bool kept{true};
-            if (full->value(IsPendingRequestRole).toBool()) {
-                bool valid{false}; const auto request_id = full->value(RequestIdRole).toString(); const auto number = request_id.toLongLong(&valid);
-                kept = valid && owner.requests && owner.requests->find(number) && !owner.fulfilled.contains(request_id);
-            } else kept = owner.result->records.contains(full->value(TxidRole).toString());
-            if (!kept) {
-                owner.building->rows.erase(id); owner.building->details.erase(full->value(TxidRole).toString());
-                owner.building->changed_ids.push_back(id); continue;
-            }
-            if (full->value(IsPendingRequestRole).toBool()) ++owner.building->requests;
-            else {
-                ++owner.building->transactions;
-                const auto txid = full->value(TxidRole).toString();
-                const auto previous = owner.previous ? owner.previous->snapshot->rows.find(id) : owner.building->rows.end();
-                const auto basis = owner.previous && owner.previous->snapshot->detail_source
-                    ? std::static_pointer_cast<const DetailSource>(owner.previous->snapshot->detail_source) : nullptr;
-                bool reuse = basis && previous != owner.previous->snapshot->rows.end() && previous->second == full;
-                if (reuse) {
-                    const auto old = basis->core->records.constFind(txid); const auto current = owner.result->records.constFind(txid);
-                    reuse = old != basis->core->records.cend() && current != owner.result->records.cend() && SameRowInput(old.value(), current.value());
-                }
-                if (!reuse) owner.building->details.insert_or_assign(txid, std::make_shared<const QVariantMap>(buildDetails(txid, *full, *owner.result, owner.requests, job->unit, false)));
-            }
-        } else if (owner.step == Step::RemoveMissingRows) {
-            if (!owner.previous || !owner.previous->snapshot || owner.previous_row == owner.previous->snapshot->rows.end()) {
-                owner.new_row = owner.building->rows.begin();
-                owner.step = Step::PrepareRowPatches;
-                continue;
-            }
-            const auto& [id, row] = *owner.previous_row++;
-            if (!owner.building->rows.contains(id)) {
-                const int position = activityview::Rank(owner.tree, id); owner.tree = activityview::Erase(owner.tree, id);
-                const bool request = row->value(IsPendingRequestRole).toBool();
-                owner.counts_changed = true;
-                owner.patches.push_back({activityview::Patch::Kind::Remove, position, owner.tree, {}, request ? 0 : -1, request ? -1 : 0});
-            }
+        }
+        if (reuse) {
+            if (cached->second->value(StatusKnownRole).toBool() && !cached->second->value(IsInactiveRole).toBool())
+                for (const auto& request : cached->second->value(PaymentRequestsRole).toList()) fulfilled.insert(request.toMap().value("requestId").toString());
         } else {
-            if (owner.new_row == owner.building->rows.end()) {
-                owner.step = Step::Complete;
-                continue;
-            }
-            const auto& [id, full] = *owner.new_row++;
-            const auto old = owner.previous ? owner.previous->snapshot->rows.find(id) : owner.building->rows.end();
-            if (owner.previous && old != owner.previous->snapshot->rows.end() && old->second == full) continue;
-            auto row = std::make_shared<const Row>(displayRow(*full));
-            const auto amount = full->value(NetAmountSatRole).toLongLong();
-            const bool request = full->value(IsPendingRequestRole).toBool();
-            const activityview::Measure measure{request ? 0 : 1, request ? 1 : 0,
-                !request && full->value(IsPendingRole).toBool() ? amount : 0,
-                amount == std::numeric_limits<qint64>::min() ? std::numeric_limits<qint64>::max() : amount < 0 ? -amount : amount};
-            const int position = activityview::Rank(owner.tree, id);
-            const auto* previous = activityview::At(owner.tree, position);
-            if (!previous || previous->id != id) {
-                owner.tree = activityview::Insert(owner.tree, id, row, measure);
-                const bool request = row->value(IsPendingRequestRole).toBool();
-                owner.counts_changed = true;
-                owner.patches.push_back({activityview::Patch::Kind::Insert, position, owner.tree, {}, request ? 0 : 1, request ? 1 : 0});
-            } else if (*previous->row != *row) {
-                QList<int> changed;
-                for (auto role = row->cbegin(); role != row->cend(); ++role) if (previous->row->value(role.key()) != role.value()) changed.append(role.key());
-                owner.tree = activityview::Insert(owner.tree, id, row, measure);
-                owner.patches.push_back({activityview::Patch::Kind::Change, position, owner.tree, changed});
+            const auto value = buildTransactionRow(record, request_matches, job->unit, fulfilled);
+            ++building->transformed_rows;
+            if (cached == building->rows.end() || *cached->second != value.second) {
+                building->rows.insert_or_assign(value.first, std::make_shared<const Row>(value.second));
+                building->changed_ids.push_back(value.first);
             }
         }
     }
+
+    if (owner.requests) {
+        for (const auto& request : owner.requests->records) {
+            if (job->cancelled->load()) return;
+            const auto row = buildRequestRow(RequestMap(*request), job->unit, fulfilled);
+            if (row) {
+                const auto cached = building->rows.find(row->first);
+                if (cached == building->rows.end() || *cached->second != row->second) {
+                    building->rows.insert_or_assign(row->first, std::make_shared<const Row>(row->second));
+                    building->changed_ids.push_back(row->first); ++building->transformed_rows;
+                }
+            }
+        }
+    }
+
+    for (auto it = building->rows.begin(); it != building->rows.end(); ) {
+        if (job->cancelled->load()) return;
+        const auto& [id, full] = *it++;
+        bool kept{true};
+        if (full->value(IsPendingRequestRole).toBool()) {
+            bool valid{false}; const auto request_id = full->value(RequestIdRole).toString(); const auto number = request_id.toLongLong(&valid);
+            kept = valid && owner.requests && owner.requests->find(number) && !fulfilled.contains(request_id);
+        } else kept = owner.result->records.contains(full->value(TxidRole).toString());
+        if (!kept) {
+            building->rows.erase(id);
+            building->changed_ids.push_back(id);
+            continue;
+        }
+        if (full->value(IsPendingRequestRole).toBool()) ++building->requests;
+        else ++building->transactions;
+    }
+
+    if (owner.previous && owner.previous->snapshot) {
+        for (const auto& [id, row] : owner.previous->snapshot->rows) {
+            if (job->cancelled->load()) return;
+            if (!building->rows.contains(id)) {
+                const int position = activityview::Rank(tree, id); tree = activityview::Erase(tree, id);
+                const bool request = row->value(IsPendingRequestRole).toBool();
+                owner.counts_changed = true;
+                owner.patches.push_back({activityview::Patch::Kind::Remove, position, tree, {}, request ? 0 : -1, request ? -1 : 0});
+            }
+        }
+    }
+
+    for (const auto& [id, full] : building->rows) {
+        if (job->cancelled->load()) return;
+        const auto old = owner.previous ? owner.previous->snapshot->rows.find(id) : building->rows.end();
+        if (owner.previous && old != owner.previous->snapshot->rows.end() && old->second == full) continue;
+        auto row = std::make_shared<const Row>(displayRow(*full));
+        const auto amount = full->value(NetAmountSatRole).toLongLong();
+        const bool request = full->value(IsPendingRequestRole).toBool();
+        const activityview::Measure measure{request ? 0 : 1, request ? 1 : 0,
+            !request && full->value(IsPendingRole).toBool() ? amount : 0,
+            amount == std::numeric_limits<qint64>::min() ? std::numeric_limits<qint64>::max() : amount < 0 ? -amount : amount};
+        const int position = activityview::Rank(tree, id);
+        const auto* previous = activityview::At(tree, position);
+        if (!previous || previous->id != id) {
+            tree = activityview::Insert(tree, id, row, measure);
+            owner.counts_changed = true;
+            owner.patches.push_back({activityview::Patch::Kind::Insert, position, tree, {}, request ? 0 : 1, request ? 1 : 0});
+        } else if (*previous->row != *row) {
+            QList<int> changed;
+            for (auto role = row->cbegin(); role != row->cend(); ++role) if (previous->row->value(role.key()) != role.value()) changed.append(role.key());
+            tree = activityview::Insert(tree, id, row, measure);
+            owner.patches.push_back({activityview::Patch::Kind::Change, position, tree, changed});
+        }
+    }
+
     if (job->cancelled->load()) return;
-    owner.building->tree = std::move(owner.tree); owner.building->statistics_valid = true; owner.view = std::move(owner.building);
-    owner.input.reset(); owner.previous.reset(); owner.previous_row = owner.new_row = {};
-    owner.request_matches.clear(); owner.fulfilled.clear(); owner.next_row = {};
+    building->tree = std::move(tree); building->statistics_valid = true; owner.view = std::move(building);
+    owner.input.reset(); owner.previous.reset();
     job->shared_state->publish(job);
 }
 void TransactionActivityModel::receive()
 {
-    std::shared_ptr<Job> preview, ready, entry;
+    std::shared_ptr<Job> ready;
     {
         std::lock_guard lock{m_shared->mutex};
-        preview = std::exchange(m_shared->preview, {}); ready = std::exchange(m_shared->ready, {}); entry = std::exchange(m_shared->entry, {});
+        ready = std::exchange(m_shared->ready, {});
     }
     if (m_stopped || (m_opening && !m_opening->updatesOpen())) return;
-    const QPointer<TransactionActivityModel> observer{this};
-    if (entry && entry == m_entry_active) {
-        m_entry_error = entry->owner->error;
-        if (entry->detail_generation == m_detail_generation && entry->owner->view) {
-            auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = entry->owner->view; hold->hold_guard = entry->hold_guard;
-            m_entry_document.setSnapshot(std::move(hold)); if (!observer || m_stopped) return;
-        }
-        m_entry_active.reset(); Q_EMIT entryDetailsChanged(); if (!observer || m_stopped) return;
-    }
-    if (preview && m_details_loading && preview->detail_generation == m_detail_generation && preview->snapshot_generation == m_snapshot_generation) {
-        auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = preview->owner->preview_view; hold->hold_guard = preview->hold_guard;
-        m_detail_hold = std::move(hold); m_preview = preview->owner->preview;
-        if (!publishDetailModels()) return;
-        Q_EMIT transactionDetailsChanged();
-        if (!observer || m_stopped) return;
-    }
     if (!ready || ready != m_active) return;
     const quint64 native_revision = ready->owner->result ? ready->owner->result->transaction_revision : ready->native_revision;
     const bool native_snapshot_changed = m_opening && native_revision != m_opening->transactionRevision();
@@ -679,20 +536,20 @@ void TransactionActivityModel::receive()
         return;
     }
     if (!ready->owner->error.isEmpty()) {
-        if (ready->detail_generation != m_detail_generation || ready->snapshot_generation != m_snapshot_generation) {
+        if (ready->snapshot_generation != m_snapshot_generation) {
             m_pending.merge(ready->work);
             m_pending.refresh_rows = true; m_active.reset(); m_work_pending = false; schedule(); return;
         }
         const bool newer = !m_pending.empty();
         m_pending.merge(ready->work);
-        m_load_error = ready->owner->error; m_details_loading = false; m_loading = false; m_poll_only = false; m_work_pending = false;
-        m_preview.reset(); m_active.reset(); Q_EMIT loadingChanged(); Q_EMIT transactionDetailsChanged(); if (newer) schedule(); return;
+        m_load_error = ready->owner->error; m_loading = false; m_poll_only = false; m_work_pending = false;
+        m_active.reset(); Q_EMIT loadingChanged(); if (newer) schedule(); return;
     }
     // Keep completed native details as the next read's basis even if a newer UI
     // intent requires a fresh snapshot. An active notification stream never
     // forces a new full wallet read merely to reach a quiet interval.
     m_core_state = ready->owner->result; m_core_hold = ready->hold_guard;
-    if (ready->snapshot_generation != m_snapshot_generation || ready->detail_generation != m_detail_generation) {
+    if (ready->snapshot_generation != m_snapshot_generation) {
         m_pending.refresh_rows = true; m_active.reset(); m_work_pending = false; schedule(); return;
     }
     applyPatches();
@@ -738,20 +595,16 @@ void TransactionActivityModel::applyPatches()
     }
     const bool snapshot_changed = !m_published || m_published->snapshot != job->owner->view;
     const bool had_error = !m_load_error.isEmpty();
-    const bool had_preview = bool(m_preview);
-    const bool was_details_loading = m_details_loading;
-    const bool detail_snapshot_changed = !m_detail_hold || m_detail_hold->snapshot != job->owner->view;
     const bool was_loading = m_loading;
     const bool was_activity_loading = activityLoading();
     const bool was_initial_loading = initialLoading();
     auto hold = std::make_shared<activityview::Hold>(); hold->snapshot = job->owner->view; hold->hold_guard = job->hold_guard;
-    m_preview.reset(); m_published = std::move(hold); m_detail_hold = m_published;
-    if (!publishDetailModels()) return;
+    m_published = std::move(hold);
     m_active.reset();
     // Intermediate persistent roots are no longer observed after the final
     // GUI patch. Optional native eager cleanup avoids keeping every version.
     m_opening->cleanupValues([owner = job->owner] { owner->patches.clear(); });
-    m_work_pending = false; m_details_loading = false; m_load_error.clear();
+    m_work_pending = false; m_load_error.clear();
     m_loading = !m_pending.empty();
     m_poll_only = m_loading && bool(m_published) && IsPollOnly(m_pending);
     if (job->owner->counts_changed) Q_EMIT countChanged();
@@ -760,100 +613,17 @@ void TransactionActivityModel::applyPatches()
         Q_EMIT snapshotChanged();
         if (!observer || m_stopped) return;
     }
-    if (snapshot_changed || detail_snapshot_changed || was_details_loading || had_error || had_preview) {
-        Q_EMIT transactionDetailsChanged();
-        if (!observer || m_stopped) return;
-    }
     if (was_loading != m_loading || was_activity_loading != activityLoading() || was_initial_loading != initialLoading() || had_error) {
         Q_EMIT loadingChanged();
         if (!observer || m_stopped) return;
     }
     schedule();
 }
-QVariantMap TransactionActivityModel::transactionDetails(const QString& txid, bool full) const
-{
-    QVariantMap result;
-    if (m_published && m_published->snapshot) {
-        const auto& view = *m_published->snapshot;
-        const auto base = view.details.find(txid);
-        if (base != view.details.end()) result = *base->second;
-        if (full && txid == m_detail_txid) {
-            if (m_preview) result = *m_preview;
-            else if (view.selected_txid == txid && view.selected_details) result = *view.selected_details;
-        }
-    }
-    if (full && txid == m_detail_txid && !txid.isEmpty()) {
-        result.insert("txid", txid); result.insert("detailsLoading", m_details_loading);
-        if (!m_load_error.isEmpty()) { result.insert("detailsError", m_load_error); result.remove("rawTransaction"); }
-        if (m_details_loading || activityLoading() || !m_load_error.isEmpty()) result.insert("canBump", false);
-    }
-    return result;
-}
-QString TransactionActivityModel::rawTransaction(const QString& txid) const
-{
-    return m_detail_hold && m_detail_hold->snapshot && txid == m_detail_hold->snapshot->selected_txid
-        ? m_detail_hold->snapshot->selected_raw : QString{};
-}
 QString TransactionActivityModel::paymentRequestUri(const QString& id) const
 {
     if (!m_published || !m_published->snapshot || m_wallet_model->receiveRequestRefreshPending()) return {};
     const auto found = m_published->snapshot->request_uris.find(id);
     return found == m_published->snapshot->request_uris.end() ? QString{} : found->second;
-}
-quint64 TransactionActivityModel::requestCopyRawTransaction(const QString& txid)
-{
-    if (m_stopped || !m_opening || !m_opening->available() || txid.size() != 64 || !m_detail_hold || !m_detail_hold->snapshot->raw) return 0;
-    auto owner = std::make_shared<State>();
-    auto held = m_opening->holdDeletion([owner] { owner->clear(); });
-    if (!held) return 0;
-    auto job = std::make_shared<Job>(); job->owner = owner; job->hold_guard = std::move(held);
-    owner->previous = m_detail_hold;
-    const auto copy_id = ++m_copy_handle;
-    const QPointer<TransactionActivityModel> observer{this};
-    const auto complete = [job, observer, copy_id](std::shared_ptr<const QString> text) {
-        job->owner->copied = std::move(text);
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [job, observer, copy_id] {
-            const bool copied = job->owner->copied && !job->owner->copied->isEmpty() && QGuiApplication::clipboard();
-            if (copied) QGuiApplication::clipboard()->setText(*job->owner->copied);
-            if (observer && !observer->m_stopped && observer->m_opening->updatesOpen()) Q_EMIT observer->copyFinished(copy_id, copied, copied ? QString{} : tr("The raw transaction could not be copied."));
-        }, Qt::QueuedConnection);
-    };
-    const bool submitted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job, txid, complete] {
-        try { complete(std::make_shared<const QString>(job->owner->previous->snapshot->raw(txid))); }
-        catch (...) { complete({}); }
-    });
-    return submitted ? copy_id : 0;
-}
-
-quint64 TransactionActivityModel::requestEntryDetails(const QString& side, int row)
-{
-    if (m_stopped || !m_opening || !m_opening->available() || !m_detail_hold || row < 0 || (side != QLatin1String("inputs") && side != QLatin1String("outputs") && side != QLatin1String("actions"))) return 0;
-    const auto& snapshot = *m_detail_hold->snapshot;
-    const auto entries = side == QLatin1String("inputs") ? snapshot.full_inputs : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
-    if (!entries || row >= entries->size()) return 0;
-    auto owner = std::make_shared<State>();
-    auto held = m_opening->holdDeletion([owner] { owner->clear(); }); if (!held) return 0;
-    auto job = std::make_shared<Job>(); job->owner = owner; job->opening = m_opening; job->shared_state = m_shared;
-    job->hold_guard = std::move(held); job->detail_generation = m_detail_generation;
-    owner->previous = m_detail_hold; m_entry_active = job; m_entry_error.clear();
-    const auto copy_id = ++m_entry_handle;
-    const auto publish = [job] {
-        { std::lock_guard lock{job->shared_state->mutex}; if (job->shared_state->closed) return; job->shared_state->entry = job; }
-        try { job->shared_state->notify(); } catch (...) { }
-    };
-    const bool accepted = m_opening->updatesOpen() && m_opening->utilityQueue()->post([job, side, row, publish] {
-        try {
-            const auto& snapshot = *job->owner->previous->snapshot;
-            const auto entries = side == QLatin1String("inputs") ? snapshot.full_inputs : side == QLatin1String("outputs") ? snapshot.full_outputs : snapshot.full_actions;
-            auto lines = std::make_shared<const QVariantList>(FlowEntryDocument(entries->at(row)));
-            auto view = std::make_shared<activityview::Snapshot>(); view->entry_document = std::move(lines); job->owner->view = std::move(view);
-            publish();
-        } catch (...) {
-            job->owner->error = tr("The entry details could not be prepared."); publish();
-        }
-    });
-    if (!accepted) { m_entry_active.reset(); m_entry_error = tr("Entry details could not be loaded. Try again."); Q_EMIT entryDetailsChanged(); return 0; }
-    Q_EMIT entryDetailsChanged(); return copy_id;
 }
 
 QHash<int, QByteArray> TransactionActivityModel::roles()

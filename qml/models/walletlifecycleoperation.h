@@ -161,7 +161,6 @@ public:
     QMetaObject::Connection observe(QObject* context, std::function<void()> changed) override { return connect(this, &WalletLifecycleOperation::changed, context, std::move(changed)); }
 
     Q_INVOKABLE WalletActionResult cancel();
-    Q_INVOKABLE WalletActionResult retry();
     Q_INVOKABLE WalletActionResult recheck();
     WalletActionResult acknowledge(const QString& result_id);
 Q_SIGNALS:

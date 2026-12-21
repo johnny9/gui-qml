@@ -695,9 +695,8 @@ WalletController::WalletController(interfaces::Node& node, walletopening::Sessio
         executor.makeQueue(execution::WorkerKind::Pool));
     names.utility = std::make_shared<execution::WorkerQueue>(
         executor.makeQueue(execution::WorkerKind::Pool));
-    names.outcomes = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Control));
-    auto shutdown = [outcomes = names.outcomes, stop = m_services.shutdown](auto done) {
-        outcomes->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
+    auto shutdown = [utility = names.utility, stop = m_services.shutdown](auto done) {
+        utility->whenDrained([stop, done = std::move(done)]() mutable { stop(std::move(done)); });
     };
     m_manager = std::make_shared<WalletManager>(std::move(host), WalletManager::Services{
         m_notification_bridge, m_empty_wallet, m_services.post, std::move(shutdown), std::move(off_gui_delete)});

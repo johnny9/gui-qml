@@ -201,14 +201,7 @@ void WalletNamesController::close()
     m_refresh_task.reset(); m_names.reset();
     m_write_pending = false;
     m_location_pending = false;
-    if (m_services.utility) {
-        m_services.utility->close();
-        if (m_services.outcomes) {
-            m_services.utility->whenDrained([outcomes = m_services.outcomes] { outcomes->close(); });
-        }
-    } else if (m_services.outcomes) {
-        m_services.outcomes->close();
-    }
+    if (m_services.utility) m_services.utility->close();
 }
 
 QUrl WalletNamesController::fileUrlInFolder(const QUrl& folder, const QString& file_name) const

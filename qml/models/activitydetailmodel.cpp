@@ -81,9 +81,9 @@ ActivityDetailModel::ActivityDetailModel(TransactionActivityModel& source, QObje
     QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
     if (m_opening) {
         m_detail_task = std::make_unique<execution::AsyncTask>(m_opening->readPost(), std::function<void()>{}, m_post);
-        if (auto utility = m_opening->utilityQueue()) {
-            m_preview_task = std::make_unique<execution::AsyncTask>(utility, std::function<void()>{}, m_post);
-            m_entry_task = std::make_unique<execution::AsyncTask>(utility, std::function<void()>{}, m_post);
+        if (auto pool = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue()) {
+            m_preview_task = std::make_unique<execution::AsyncTask>(pool, std::function<void()>{}, m_post);
+            m_entry_task = std::make_unique<execution::AsyncTask>(pool, std::function<void()>{}, m_post);
         }
     }
     connect(&source, &TransactionActivityModel::snapshotChanged, this, &ActivityDetailModel::onSourceSnapshotChanged);
@@ -539,7 +539,7 @@ quint64 ActivityDetailModel::startCopy()
         txid.isEmpty() || !hasCurrentSnapshot() || m_hold->snapshot->selected_raw.isEmpty() || !m_hold->snapshot->raw) {
         return 0;
     }
-    auto utility = m_opening->utilityQueue();
+    auto utility = m_opening->ioQueue() ? m_opening->ioQueue() : m_opening->utilityQueue();
     if (!utility) return 0;
     struct Copy {
         std::shared_ptr<const activityview::Hold> hold;

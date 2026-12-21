@@ -157,7 +157,7 @@ private Q_SLOTS:
         auto view=f.view(owner);
         const auto reads=f.native->detail_reads.load();
         view->setTransactionId(Id(f.native->first));
-        QVERIFY(f.worker.hasWork(execution::WorkerKind::Control));
+        QVERIFY(f.worker.hasWork(execution::WorkerKind::Pool));
         auto core = f.worker.take(execution::WorkerKind::Pool);
         QVERIFY(core);
         const auto release_core = qScopeGuard([&] { if (core) core(); });

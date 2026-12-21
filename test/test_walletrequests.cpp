@@ -1310,7 +1310,6 @@ private Q_SLOTS:
         for (const bool paid : {false, true}) for (const bool note : {false, true}) {
             auto entry = Entry(); entry.payment_received = paid; if (!note) entry.recipient.noteSelf.clear();
             const auto blob = Encode(entry);
-            QCOMPARE(blob, ReceiveRequestHistoryModel::SerializeEntry(entry));
             const auto decoded = Decode({blob, "broken"});
             QCOMPARE(decoded.malformed, size_t{1}); QCOMPARE(decoded.entries.size(), size_t{1});
             QCOMPARE(decoded.entries.front().recipient.noteSelf, entry.recipient.noteSelf);

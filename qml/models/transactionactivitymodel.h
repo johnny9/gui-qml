@@ -149,29 +149,14 @@ public:
         return {connect(this, &TransactionActivityModel::snapshotChanged, receiver, changed),
                 connect(this, &TransactionActivityModel::loadingChanged, receiver, std::move(changed))};
     }
-    QAbstractItemModel* detailInputs() { return &m_detail_inputs; }
-    QAbstractItemModel* detailOutputs() { return &m_detail_outputs; }
-    QAbstractItemModel* detailActions() { return &m_detail_actions; }
-    QAbstractItemModel* rawTransactionLines() { return &m_raw_lines; }
-    QAbstractItemModel* entryDocument() { return &m_entry_document; }
-    bool entryDetailsBusy() const { return bool(m_entry_active); }
-    QString entryDetailsError() const { return m_entry_error; }
-    quint64 requestEntryDetails(const QString& side, int row);
     std::shared_ptr<const activityview::Hold> preparedSnapshot() const override { return m_published; }
     std::shared_ptr<walletopening::Session> opening() const override { return m_opening; }
-    QString rawTransaction(const QString& txid) const;
-    quint64 requestCopyRawTransaction(const QString& txid);
     Q_INVOKABLE QString paymentRequestUri(const QString& request_id) const;
     Q_INVOKABLE void reload();
     // Status reads are cached. A busy wallet never changes a row to failed.
     void refreshStatuses();
     //! A detail model for one view; ActivityDetailController owns it for QML.
     ActivityDetailModel* createDetailView(QObject* owner);
-    // Both getters use cached state. requestTransactionDetails resolves the
-    // selected transaction on a worker and emits transactionDetailsChanged.
-    QVariantMap selectedTransactionDetails() const { return transactionDetails(m_detail_txid, true); }
-    QVariantMap transactionDetails(const QString& txid, bool include_flow = false) const;
-    void requestTransactionDetails(const QString& txid);
     void setDisplayUnit(int unit);
     void stop();
     void close();
@@ -182,12 +167,7 @@ public:
 Q_SIGNALS:
     void loadingChanged();
     void snapshotChanged();
-    void copyFinished(quint64 copy_id, bool copied, const QString& error);
-    void entryDetailsChanged();
     void countChanged();
-    // Full details can change without changing any high-level activity role
-    // (for example, a previously unknown input's transaction becomes available).
-    void transactionDetailsChanged();
 
 private:
     friend class ActivityDetailModel;
@@ -222,8 +202,6 @@ private:
     void applyPatches();
     void finishClose();
     void armPoll();
-    void schedulePreview();
-    bool publishDetailModels();
 
     WalletModel* const m_wallet_model;
     int m_display_unit{0};
@@ -231,9 +209,7 @@ private:
     Services m_services;
     const std::shared_ptr<backup::FileGuard> m_export_installs;
     std::shared_ptr<SharedState> m_shared;
-    std::shared_ptr<Job> m_active, m_entry_active;
-    quint64 m_entry_handle{0};
-    QString m_entry_error;
+    std::shared_ptr<Job> m_active;
     std::shared_ptr<const Snapshot> m_core_state;
     activityreader::Revisions m_reader_revisions;
     std::shared_ptr<void> m_core_hold;
@@ -242,20 +218,10 @@ private:
     activityview::Tree m_root;
     QTimer m_timer;
     int m_transaction_count{0}, m_request_count{0};
-    QString m_detail_txid;
-    std::shared_ptr<const QVariantMap> m_preview;
-    std::shared_ptr<const activityview::Hold> m_detail_hold;
-    ActivityValueListModel m_detail_inputs{ActivityValueListModel::Kind::Inputs, this};
-    ActivityValueListModel m_detail_outputs{ActivityValueListModel::Kind::Outputs, this};
-    ActivityValueListModel m_detail_actions{ActivityValueListModel::Kind::Actions, this};
-    ActivityValueListModel m_raw_lines{ActivityValueListModel::Kind::Raw, this};
-    ActivityValueListModel m_entry_document{ActivityValueListModel::Kind::EntryDocument, this};
-    bool m_details_loading{false};
-    quint64 m_copy_handle{0};
     Work m_pending;
     bool m_work_pending{false};
     std::shared_ptr<std::atomic_bool> m_cancelled{std::make_shared<std::atomic_bool>(false)};
-    quint64 m_generation{0}, m_detail_generation{0};
+    quint64 m_generation{0};
     bool m_scheduled{false}, m_stopped{false}, m_loading{false}, m_poll_only{false}, m_in_model_update{false};
     QString m_load_error;
 };

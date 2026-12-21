@@ -220,7 +220,7 @@ private Q_SLOTS:
     void projectionWaitsForDomainOutcomeAndGuiPublication() {
         Fixture f; f.model->publishSource(Flow(1001), QVariantList{QVariantMap{{"label", "recipient"}, {"amountSat", 1000}}}, &f.original, 7);
         QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
-        QVERIFY(f.commands.step(execution::WorkerKind::Control)); f.model->retryUpdates(); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
+        QVERIFY(f.commands.step(execution::WorkerKind::Control)); QVERIFY(f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 0);
         f.publish(); QVERIFY(!f.model->pending()); QCOMPARE(f.model->outputRows()->rowCount(), 1001);
         QCOMPARE(f.model->recipientRows()->rowCount(), 1); QCOMPARE(f.model->context(), &f.original); QCOMPARE(f.model->revision(), quint64{7});
     }

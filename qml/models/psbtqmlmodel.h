@@ -25,7 +25,6 @@ class PsbtQmlModel : public QObject
     Q_PROPERTY(bool loaded READ loaded NOTIFY changed)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
-    Q_PROPERTY(QStringList summary READ summary NOTIFY changed)
     Q_PROPERTY(bool canSign READ canSign NOTIFY changed)
     Q_PROPERTY(bool canBroadcast READ canBroadcast NOTIFY changed)
     Q_PROPERTY(bool complete READ complete NOTIFY changed)
@@ -51,11 +50,6 @@ public:
     bool loaded() const { return bool(m_snapshot && m_snapshot->document); }
     QString status() const { return m_status; }
     QString error() const;
-    QStringList summary() const { return m_summary_window; }
-    int summaryCount() const { return m_snapshot ? m_snapshot->summary_count : 0; }
-    int summaryOffset() const { return m_summary_offset; }
-    bool summaryPending() const { return m_summary_pending; }
-    QString summaryError() const { return m_summary_error; }
     bool canSign() const { return !busy() && !m_closed && m_phase != Phase::Uncertain && !m_signing_blocked && m_snapshot && m_snapshot->can_sign; }
     bool canBroadcast() const { return !busy() && !m_closed && m_snapshot && m_snapshot->can_broadcast && !m_broadcast_blocked; }
     NodeReadiness nodeReadiness() const { return m_snapshot ? static_cast<NodeReadiness>(m_snapshot->node_state) : NodeReadiness::Unknown; }
@@ -76,7 +70,6 @@ public:
     quint64 requestSignWithPassphrase(const QString& passphrase);
     quint64 requestBroadcast();
     quint64 requestCopyToClipboard();
-    void requestSummaryWindow(int offset, int count = 128);
     Q_INVOKABLE void clear();
     void sign() { requestSign(); }
     void broadcast() { requestBroadcast(); }
@@ -106,12 +99,7 @@ private:
     void releaseSnapshot();
     void releaseQuarantine();
     void closeDocumentOwner();
-    void closeSummaryQuery();
     void ensureServices();
-    void prepareSummaryPaging();
-    void ensureSummaryTask();
-    void publishSummaryPage(quint64 generation, psbtwork::SummaryPage page);
-    void publishSummaryFailure(quint64 generation);
     class Operation final {
     public:
         struct Result {
@@ -167,16 +155,11 @@ private:
     std::shared_ptr<const PartiallySignedTransaction> m_quarantined_document;
     quint64 m_quarantined_operation{0}, m_quarantined_generation{0};
     std::shared_ptr<const psbtwork::Snapshot> m_snapshot;
-    std::unique_ptr<execution::AsyncTask> m_summary_task;
     std::shared_ptr<psbtdocument::Store> m_document_owner;
     quint64 m_operation_id{0}, m_generation{0}, m_active_generation{0};
     psbtwork::Kind m_active_kind{psbtwork::Kind::Inspect};
     Phase m_phase{Phase::Idle};
     QString m_status, m_error, m_matched_txid, m_submitted_txid;
-    QString m_summary_error;
-    QStringList m_summary_window;
-    int m_summary_offset{0}, m_summary_size{128};
-    bool m_summary_pending{false};
     bool m_submitted{false}, m_broadcast_blocked{false}, m_signing_blocked{false};
 };
 #endif // BITCOIN_QML_MODELS_PSBTQMLMODEL_H

@@ -120,10 +120,10 @@ public:
     void controlFiles(activityexport::Files files) { m_files = std::move(files); }
     void controlRawTransaction(std::function<QString(const QString&)> read) { m_raw = std::move(read); }
     int activityRowForId(const QString& id) const override {
-        if (!m_snapshot) return -1;
-        const auto found = m_snapshot->snapshot->source_positions.find(id);
-        return found == m_snapshot->snapshot->source_positions.end() ? -1 : found->second;
+        const auto found = m_source_positions.find(id);
+        return found == m_source_positions.end() ? -1 : found->second;
     }
+    std::map<QString, int> m_source_positions;
     QList<QMetaObject::Connection> observeActivity(QObject* receiver, std::function<void()> callback) override {
         return {connect(this, &TestActivityModel::preparedChanged, receiver, std::move(callback))};
     }
@@ -240,11 +240,12 @@ private:
             auto compact = search; compact.remove(QLatin1Char(' '));
             return IsValidDestination(DecodeDestination(compact.toStdString())) ? compact : search;
         };
+        m_source_positions.clear();
         for (int position = 0; position < m_rows.size(); ++position) {
             activityview::Row row;
             for (int role = TransactionActivityModel::AddressRole; role <= TransactionActivityModel::BlocksToMaturityRole; ++role) row[role] = data(index(position, 0), role);
             const auto id = row.value(TransactionActivityModel::IdRole).toString();
-            value->source_positions.emplace(id, position);
+            m_source_positions.emplace(id, position);
             const auto previous = m_snapshot ? m_snapshot->snapshot->rows.find(id) : value->rows.end();
             const bool changed = !m_snapshot || previous == m_snapshot->snapshot->rows.end() || *previous->second != row;
             const auto prepared = changed ? std::make_shared<const activityview::Row>(std::move(row)) : previous->second;

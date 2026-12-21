@@ -28,6 +28,7 @@
 #include <qml/models/transactionactivitymodel.h>
 #include <qml/models/psbtqmlmodel.h>
 #include <qml/models/receiverequesthistorymodel.h>
+#include <qml/walletrequestdata.h>
 #include <qml/models/sendrecipient.h>
 #include <qml/models/senddraftcontroller.h>
 #include <qml/models/sendrecipientslistmodel.h>
@@ -7328,7 +7329,7 @@ void WalletQmlModelTests::emptyPaymentRequestCanRemoveSavedPrivateNote()
     QCOMPARE(entry->recipient.label, std::string{});
     QCOMPARE(entry->recipient.message, std::string{});
     QCOMPARE(entry->recipient.noteSelf, std::string{});
-    const auto persisted = ReceiveRequestHistoryModel::DeserializeEntries({ReceiveRequestHistoryModel::SerializeEntry(*entry)});
+    const auto persisted = walletrequests::Decode({walletrequests::Encode(*entry)}).entries;
     QCOMPARE(persisted.front().recipient.noteSelf, std::string{});
     QCOMPARE(persisted.front().payment_received, paid);
     QPointer<PaymentRequestEditorModel> reopened = OpenTypedRequest(*model, id);
@@ -7409,8 +7410,8 @@ void WalletQmlModelTests::paymentArrivalLocksRequestAndPreservesNote()
     QVERIFY(!sharing->canCopyUri() && !sharing->canCopyQr());
     reopened->publicLabel()->edit("Changed");
     QVERIFY(!SaveTypedEdit(*reopened, 2000));
-    const auto blobs = std::vector<std::string>{ReceiveRequestHistoryModel::SerializeEntry(*model->receiveRequests()->entryById(id))};
-    QVERIFY(ReceiveRequestHistoryModel::DeserializeEntries(blobs).front().payment_received);
+    const auto blobs = std::vector<std::string>{walletrequests::Encode(*model->receiveRequests()->entryById(id))};
+    QVERIFY(walletrequests::Decode(blobs).entries.front().payment_received);
 }
 
 void WalletQmlModelTests::paymentRequestTracksActualReceivedAmount()
@@ -7492,7 +7493,7 @@ void WalletQmlModelTests::receiptNotificationCannotReadCoreOnGui()
     QmlRecentRequestEntry entry;
     entry.id = 1;
     entry.recipient.address = VALID_MAINNET_ADDRESS.toStdString();
-    wallet->saved_receive_requests["1"] = ReceiveRequestHistoryModel::SerializeEntry(entry);
+    wallet->saved_receive_requests["1"] = walletrequests::Encode(entry);
     model->reloadReceiveRequests(); execution.drain(); QCoreApplication::processEvents();
     QObject owner;
     const QPointer<PaymentRequestOpenOperation> open{model->receive()->openRequest(QStringLiteral("1"), &owner)};
@@ -7540,7 +7541,7 @@ void WalletQmlModelTests::closingDuringReceiptProjectionStopsFurtherWrites()
         for (int id{1}; id <= 2; ++id) {
             QmlRecentRequestEntry entry;
             entry.id = id; entry.recipient.address = VALID_MAINNET_ADDRESS.toStdString();
-            wallet.saved_receive_requests[util::ToString(id)] = ReceiveRequestHistoryModel::SerializeEntry(entry);
+            wallet.saved_receive_requests[util::ToString(id)] = walletrequests::Encode(entry);
         }
     };
     auto [wallet, model] = MakePasswordWalletModel(nullptr, {}, {}, configure);
@@ -7703,7 +7704,7 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
             entry.id = i;
             entry.date = QDateTime::currentDateTime();
             entry.recipient.address = VALID_MAINNET_ADDRESS.toStdString();
-            original.saved_receive_requests[util::ToString(i)] = ReceiveRequestHistoryModel::SerializeEntry(entry);
+            original.saved_receive_requests[util::ToString(i)] = walletrequests::Encode(entry);
         }
     }));
     CMutableTransaction incoming;
@@ -7725,7 +7726,7 @@ void WalletQmlModelTests::reconciliationBatchesActivityRebuilds()
     QTRY_COMPARE(activity->requestCount(), REQUEST_COUNT);
     QVERIFY(activity->paymentRequestUri(QStringLiteral("1")).isEmpty());
     QSignalSpy request_resets{model->receiveRequests(), &QAbstractItemModel::modelReset};
-    QSignalSpy rebuilt{activity, &TransactionActivityModel::transactionDetailsChanged};
+    QSignalSpy rebuilt{activity, &TransactionActivityModel::snapshotChanged};
     scan_gate->release();
     QTRY_VERIFY(!model->receiveRequestRefreshPending());
     QTRY_VERIFY(model->receiveRequests()->entryById(QStringLiteral("1"))->payment_received);
@@ -7813,7 +7814,7 @@ void WalletQmlModelTests::openingRequestRemainsResponsiveDuringLargeHistoryScan(
         entry.date = QDateTime::currentDateTime();
         entry.recipient.address = VALID_MAINNET_ADDRESS.toStdString();
         entry.payment_received = true;
-        stored_requests[util::ToString(entry.id)] = ReceiveRequestHistoryModel::SerializeEntry(entry);
+        stored_requests[util::ToString(entry.id)] = walletrequests::Encode(entry);
 
         CMutableTransaction raw;
         raw.nLockTime = i;
@@ -8320,7 +8321,7 @@ void WalletQmlModelTests::requestSaveLeavesSiblingRequestNotesAlone()
     QmlRecentRequestEntry sibling_entry = *model->receiveRequests()->entryById(first->id);
     sibling_entry.id = 2;
     sibling_entry.recipient.noteSelf = "Request B";
-    QVERIFY(ConfigurePasswordWalletOnNative(*model, [blob = ReceiveRequestHistoryModel::SerializeEntry(sibling_entry), address](FakePasswordWallet& original) {
+    QVERIFY(ConfigurePasswordWalletOnNative(*model, [blob = walletrequests::Encode(sibling_entry), address](FakePasswordWallet& original) {
         original.saved_receive_requests["2"] = blob;
         original.wallet_addresses.emplace_back(DecodeDestination(address.toStdString()), true, wallet::AddressPurpose::RECEIVE, "Request A");
     }));
