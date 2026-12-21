@@ -46,7 +46,6 @@ class SignVerifyMessageModel : public QObject
     Q_PROPERTY(QString verificationSignature READ verificationSignature WRITE setVerificationSignature NOTIFY inputsChanged)
     Q_PROPERTY(bool signingAddressValid READ signingAddressValid NOTIFY addressValidationChanged)
     Q_PROPERTY(bool verificationAddressValid READ verificationAddressValid NOTIFY addressValidationChanged)
-    Q_PROPERTY(bool addressValidationPending READ addressValidationPending NOTIFY addressValidationChanged)
 
 public:
     enum SigningState { SigningIdle, SigningPending, SigningDiscarding, SigningNeedsUnlock, SigningSucceeded, SigningFailed, SigningUncertain, SigningClosed };
@@ -96,7 +95,6 @@ public:
     void setVerificationSignature(const QString& value);
     bool signingAddressValid() const { return m_sign_address_valid; }
     bool verificationAddressValid() const { return m_verify_address_valid; }
-    bool addressValidationPending() const { return false; }
     std::optional<walletmessage::SignResult> signingResult() const { return m_last_sign_result; }
 
     quint64 requestSignMessage(const QString& address, const QString& message);

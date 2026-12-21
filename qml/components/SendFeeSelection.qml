@@ -105,7 +105,7 @@ ColumnLayout {
         visible: root.customSelected
         objectName: "feeSelectionCustomRateRow"
         fieldObjectName: "feeSelectionCustomRateInput"
-        enabled: root.fees && !root.fees.customDefaultPending
+        enabled: !!root.fees
         Layout.fillWidth: true
         title: qsTr("Fee rate")
         description: "sat/vB"
@@ -115,7 +115,7 @@ ColumnLayout {
         //: Placeholder for the empty custom fee rate field, in sat/vB.
         placeholderText: qsTr("Enter custom fee")
         //: Validation error for the custom transaction fee rate. sat/vB means satoshis per virtual byte.
-        errorText: root.fees && !root.fees.customRate.pending ? root.fees.customRate.error : ""
+        errorText: root.fees ? root.fees.customRate.error : ""
         onTextEdited: function(text) { if (root.fees) root.fees.customRate.edit(text) }
     }
 

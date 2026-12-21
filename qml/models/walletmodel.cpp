@@ -957,21 +957,19 @@ void WalletModel::initializeFeeEstimator()
     connect(m_fees, &FeeSelectionModel::versionChanged, this, [this] { invalidatePreparation(); clearFeeEstimates(); });
     connect(m_fees, &FeeSelectionModel::selectionChanged, this,
         [this, target = feeTargetBlocks(), manual = customFeeEnabled(), rate = customFeeRate(),
-         valid = customFeeRateValid(), pending = customFeeTargetPending()]() mutable {
+         valid = customFeeRateValid()]() mutable {
         if (!updatesAllowed() || m_stopping) return;
         const QPointer<WalletModel> observer{this};
         const auto generation = m_fees->generation();
         const bool target_changed = target != feeTargetBlocks(), mode_changed = manual != customFeeEnabled(),
-                   rate_changed = rate != customFeeRate(), validity_changed = valid != customFeeRateValid(),
-                   pending_changed = pending != customFeeTargetPending();
-        target = feeTargetBlocks(); manual = customFeeEnabled(); rate = customFeeRate(); valid = customFeeRateValid(); pending = customFeeTargetPending();
+                   rate_changed = rate != customFeeRate(), validity_changed = valid != customFeeRateValid();
+        target = feeTargetBlocks(); manual = customFeeEnabled(); rate = customFeeRate(); valid = customFeeRateValid();
         m_coin_control.m_confirm_target = target;
         const auto owns = [&] { return observer && !m_stopping && updatesAllowed() && m_fees->generation() == generation; };
         if (mode_changed) { Q_EMIT customFeeEnabledChanged(); if (!owns()) return; }
         if (rate_changed) { Q_EMIT customFeeRateChanged(); if (!owns()) return; }
         if (validity_changed) { Q_EMIT customFeeRateValidChanged(); if (!owns()) return; }
         if (target_changed) { Q_EMIT feeTargetBlocksChanged(); if (!owns()) return; }
-        if (pending_changed) { Q_EMIT customFeeTargetPendingChanged(); if (!owns()) return; }
         if (owns()) scheduleFeeEstimates();
     });
     connect(m_fees, &FeeSelectionModel::estimateChanged, this, [this] {
@@ -1907,10 +1905,7 @@ void WalletModel::publishSendLimits()
     // notice and the new selection's details remain unpublished indefinitely.
     const auto result = m_send_limits_query->take();
     if (coinSelectionPending() || m_stopping || !available() || !result) return;
-    if (!result->snapshot) {
-        Q_EMIT customFeeTargetPendingChanged();
-        return;
-    }
+    if (!result->snapshot) return;
     {
         std::lock_guard lock{m_send_limits_input->mutex};
         if (result->snapshot->revision != m_send_limits_input->revision) return;
@@ -1981,7 +1976,7 @@ void WalletModel::scheduleFeesForRecipientValidation()
             pending.recipient->amount()->satoshi() == pending.amount && m_send_recipients->count() == pending.count &&
             automaticMaximumCapabilities() == pending.capabilities &&
             m_fee_estimate_request_id == pending.fee_request) {
-            if (m_send_recipients->draftSnapshot() && !pending.recipient->validationPending()) m_automatic_maximum.reset();
+            if (m_send_recipients->draftSnapshot()) m_automatic_maximum.reset();
             return;
         }
     }
@@ -2010,7 +2005,7 @@ void WalletModel::scheduleFeeEstimates()
     const auto request = ++m_fee_estimate_request_id;
     invalidateFeeRead(false, true);
     if (!observer || !updatesAllowed() || request != m_fee_estimate_request_id) return;
-    if (!m_fees || m_fees->selectionPending()) { clearFeeEstimates(); return; }
+    if (!m_fees) { clearFeeEstimates(); return; }
     m_fees->invalidateEstimate(FeeSelectionModel::Scheduled);
     if (!observer || !updatesAllowed() || request != m_fee_estimate_request_id) return;
     timer->restart([observer] { if (observer) observer->requestFeeEstimatesNow(); });
@@ -2019,7 +2014,7 @@ void WalletModel::scheduleFeeEstimates()
 void WalletModel::requestFeeEstimatesNow()
 {
     if (!updatesAllowed()) return;
-    if (m_stopping || !m_opening || !m_send_recipients || coinSelectionPending() || coinSelectionBlocked() || !m_fees || m_fees->selectionPending()) { clearFeeEstimates(); return; }
+    if (m_stopping || !m_opening || !m_send_recipients || coinSelectionPending() || coinSelectionBlocked() || !m_fees) { clearFeeEstimates(); return; }
     FeeReadInput input;
     input.input_mode = m_coins_list_model && m_coins_list_model->manualInputSelection() ? coinselection::InputMode::Manual : coinselection::InputMode::Automatic;
     input.coin_control = m_coin_control; input.coin_control.m_confirm_target = feeTargetBlocks(); input.selected = selectedCoins();
@@ -2188,7 +2183,7 @@ void WalletModel::invalidatePreparation()
 
 quint64 WalletModel::requestPrepareTransactionInternal(std::optional<QString> passphrase)
 {
-    if (!updatesAllowed() || coinSelectionPending() || psbtActionBusy() || preparationBusy() || customFeeTargetPending() || signerApprovalBusy() || (sendBusy() && m_send_review && m_send_review == m_current_transaction) || securityBusy() || m_sending_commit->load()) return 0;
+    if (!updatesAllowed() || coinSelectionPending() || psbtActionBusy() || preparationBusy() || signerApprovalBusy() || (sendBusy() && m_send_review && m_send_review == m_current_transaction) || securityBusy() || m_sending_commit->load()) return 0;
     if (!m_transaction_attempt || m_next_preparation_id == std::numeric_limits<quint64>::max()) return 0;
     // Terminal outcomes have independent Native value ownership. Close their
     // operation slots before reserving a successor so a capacity failure can

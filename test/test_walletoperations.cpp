@@ -127,8 +127,7 @@ void PrepareReview(WalletModel& model, ManualExecutor& environment)
     SetupValidRecipient(model);
     QVERIFY(QTest::qWaitFor([&] {
         Pump(environment);
-        return !model.coinSelectionPending() && !model.sendRecipientList()->validationPending()
-               && !model.customFeeTargetPending();
+        return !model.coinSelectionPending();
     }, 5000));
     const auto id = model.requestPrepareTransaction();
     QVERIFY(id);
@@ -358,8 +357,7 @@ private Q_SLOTS:
             Pump(environment);
             return model.capabilitiesKnown() && model.balanceKnown()
                    && !model.feeEstimatePending()
-                   && !model.coinSelectionPending() && !model.sendRecipientList()->validationPending()
-                   && !model.customFeeTargetPending();
+                   && !model.coinSelectionPending();
         }, 5000));
         QVERIFY(!draft.draftVersion().isEmpty());
         QVERIFY(draft.draftReady());
@@ -401,8 +399,7 @@ private Q_SLOTS:
             };
             QVERIFY(QTest::qWaitFor([&] {
                 Pump(environment);
-                return !model.coinSelectionPending() && !model.sendRecipientList()->validationPending()
-                       && !model.customFeeTargetPending();
+                return !model.coinSelectionPending();
             }, 5000));
             std::unique_ptr<PreparationOperation> prep{draft.startPreparation(std::nullopt)};
             QVERIFY(prep);

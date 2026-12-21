@@ -36,7 +36,6 @@ class SendRecipient : public QObject
     Q_PROPERTY(QString addressError READ addressError NOTIFY addressErrorChanged)
     Q_PROPERTY(QString amountError READ amountError NOTIFY amountErrorChanged)
     Q_PROPERTY(bool isValid READ isValid NOTIFY isValidChanged)
-    Q_PROPERTY(bool validationPending READ validationPending NOTIFY isValidChanged)
     Q_PROPERTY(quint64 validationVersion READ validationVersion NOTIFY isValidChanged)
 
 public:
@@ -63,7 +62,6 @@ public:
                                 bool amount_changed, bool private_note_changed);
     void retryUpdates() {}
     quint64 identity() const { return m_identity; }
-    bool validationPending() const { return false; }
     quint64 validationVersion() const { return m_revision; }
     quint64 amountEditVersion() const { return m_amount_intent_revision; }
     std::shared_ptr<const Snapshot> validationSnapshot() const { return !closed() && m_validated && m_validated->revision == m_revision ? m_validated : nullptr; }

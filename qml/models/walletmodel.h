@@ -292,7 +292,6 @@ public:
     QString customFeeRate() const { return m_fees ? m_fees->customRate()->text() : QString{}; }
     bool customFeeRateValid() const;
     double minimumCustomFeeRate() const;
-    bool customFeeTargetPending() const { return m_fees && m_fees->selectionPending(); }
     bool feeEstimatePending() const { return m_fees && m_fees->estimatePending(); }
     quint64 requestPrepareTransaction();
     quint64 approveExternalSignerTransaction();
@@ -441,7 +440,6 @@ Q_SIGNALS:
     void coinSelectionChanged();
     void psbtActionChanged();
     void sendLimitsChanged();
-    void customFeeTargetPendingChanged();
     void externalSignerApprovalPartiallySucceeded();
     void externalSignerApprovalFailed(const QString& message, bool signerNotFound);
     void displayUnitChanged(int unit);

@@ -253,8 +253,8 @@ private Q_SLOTS:
         QVERIFY(qmltest::FundWallet(m_app, *m_wallet));
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", m_address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
-        QTRY_VERIFY(!m_wallet->sendRecipientList()->validationPending() && m_wallet->sendRecipientList()->allValid());
-        QTRY_VERIFY(!m_wallet->feeEstimatePending() && !m_wallet->fees()->selectionPending());
+        QTRY_VERIFY(m_wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(!m_wallet->feeEstimatePending());
         QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewSendButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendCompletePage"));

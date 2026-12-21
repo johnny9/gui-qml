@@ -64,7 +64,6 @@ TestCase {
         testWalletModel.transactionNeedsUnlock = false
         testWalletModel.feeEstimatePending = false
         testWalletModel.resetFeePolicyForTest()
-        tryCompare(testWalletModel.fees, "selectionPending", false)
         testWalletModel.targetBlocks = 6
         testWalletModel.prepareTransactionResult = true
         testWalletModel.sendAmountExhaustsBalance = false
@@ -105,44 +104,35 @@ TestCase {
         keyClick(Qt.Key_V, Qt.ControlModifier)
     }
 
-    function test_custom_entry_waits_only_for_a_derived_default() {
+    function test_custom_entry_immediately_fills_default_and_accepts_edit() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         const field = findChild(page, "feeSelectionCustomRateInput")
         testWalletModel.fees.chooseCustomTarget(50)
-        compare(testWalletModel.fees.customDefaultPending, true)
-        compare(field.enabled, false)
-        tryCompare(testWalletModel.fees, "customDefaultPending", false)
         compare(field.enabled, true)
         testWalletModel.fees.customRate.edit("17")
-        compare(testWalletModel.fees.selectionPending, true)
-        compare(testWalletModel.fees.customDefaultPending, false)
         compare(field.enabled, true)
-        tryCompare(testWalletModel.fees.customRate, "valid", true)
+        compare(testWalletModel.fees.customRate.valid, true)
         compare(field.text, "17")
     }
     function test_checked_custom_reselection_preserves_explicit_rate() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         const picker = findChild(page, "feeSelectionPicker")
         picker.open(); picker.itemAtIndex(3).clicked()
-        tryCompare(testWalletModel.fees, "selectionPending", false)
         testWalletModel.fees.customRate.edit("17")
-        tryCompare(testWalletModel.fees.customRate, "valid", true)
+        compare(testWalletModel.fees.customRate.valid, true)
         picker.open(); picker.itemAtIndex(3).clicked()
         compare(testWalletModel.fees.customRate.text, "17")
         compare(findChild(page, "feeSelectionCustomRateInput").text, "17")
-        compare(testWalletModel.fees.selectionPending, false)
     }
     function test_oversized_fee_paste_does_not_accept_a_valid_prefix() {
         const page = createTemporaryObject(sendComponent, testCase.Window.window.contentItem, {width: 1000, height: 900})
         testWalletModel.fees.chooseCustom()
-        tryCompare(testWalletModel.fees, "selectionPending", false)
         const field = findChild(page, "feeSelectionCustomRateInput")
         const previous = testSetup.nativeClipboardText()
         try {
             testSetup.setNativeClipboardText("1" + " ".repeat(40))
             field.forceActiveFocus(); keyClick(Qt.Key_A, Qt.ControlModifier)
             keyClick(Qt.Key_V, Qt.ControlModifier)
-            tryCompare(testWalletModel.fees, "selectionPending", false)
             compare(field.maximumLength, 33)
             compare(testWalletModel.fees.customRate.text.length, 33)
             compare(testWalletModel.fees.customRate.valid, false)
@@ -186,7 +176,6 @@ TestCase {
         compare(findChild(page, "sendReviewFallbackFeeWarning").visible, true)
         compare(findChild(page, "sendTransactionReviewTargetBlocks").visible, false)
         testWalletModel.fees.choosePreset(2)
-        tryCompare(testWalletModel.fees, "selectionPending", false)
         compare(findChild(page, "sendReviewFallbackFeeWarning").visible, true)
         compare(testWalletTransaction.reviewFeeRate, "2.5")
     }
@@ -3288,12 +3277,10 @@ TestCase {
         compare(fees.error, FeeSelectionModel.Unavailable)
         nodeModel.blockTipHeight += 1
         compare(refreshes.count, 1)
-        tryCompare(fees, "selectionPending", false)
         // A custom rate does not depend on estimator availability on new blocks,
         // but a rejected custom estimate still refreshes automatically.
         fees.chooseCustom()
         tryCompare(fees, "mode", FeeSelectionModel.Manual)
-        tryCompare(fees, "selectionPending", false)
         testWalletModel.publishUnavailableFeesForTest()
         nodeModel.blockTipHeight += 1
         compare(refreshes.count, 1)
@@ -3301,7 +3288,6 @@ TestCase {
         compare(fees.error, FeeSelectionModel.Rejected)
         nodeModel.blockTipHeight += 1
         compare(refreshes.count, 2)
-        tryCompare(fees, "selectionPending", false)
         // Returning to Send automatically refreshes a failed estimate.
         testWalletModel.publishRejectedFeesForTest()
         compare(fees.error, FeeSelectionModel.Rejected)
@@ -3309,7 +3295,6 @@ TestCase {
         compare(refreshes.count, 2)
         page.visible = true
         compare(refreshes.count, 3)
-        tryCompare(fees, "selectionPending", false)
         testWalletModel.resetFeePolicyForTest()
     }
 

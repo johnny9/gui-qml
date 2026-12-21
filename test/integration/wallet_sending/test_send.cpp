@@ -180,10 +180,9 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.02"));
         QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton"));
         QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending());
         QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "10"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->customFeeRateValid() && wallet->estimatedFeeSatoshi() > 0);
+        QTRY_VERIFY(wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->customFeeRateValid() && wallet->estimatedFeeSatoshi() > 0);
         const auto preview = wallet->estimatedFeeSatoshi(); QCOMPARE(preview, expected_preview);
         QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QCOMPARE(wallet->preparationState(), WalletModel::PreparationState::PreparationReady);
@@ -216,12 +215,12 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendTabButton"));
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", uppercase_address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(wallet->sendRecipientList()->allValid());
         auto* review_button = qmltest::Find(m_app, "sendReviewButton"); QVERIFY(review_button);
         QVERIFY(QMetaObject::invokeMethod(review_button, "forceActiveFocus"));
         QTRY_VERIFY(!qmltest::PropertyOf(m_app, "sendAddressInput", "activeFocus").toBool());
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
-        QTRY_VERIFY(!wallet->feeEstimatePending() && !wallet->fees()->selectionPending());
+        QTRY_VERIFY(wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(!wallet->feeEstimatePending());
         QTRY_VERIFY_WITH_TIMEOUT(review_button->property("enabled").toBool(), 30'000);
         QVERIFY(qmltest::Click(m_app, "sendReviewButton"));
         QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
@@ -297,7 +296,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
         QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton"));
         QVERIFY(qmltest::Click(m_app, qPrintable(QStringLiteral("feeSelectionOption%1").arg(preset))));
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0);
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0);
         QCOMPARE(wallet->estimatedFeeRate(), QStringLiteral("2")); QVERIFY(!wallet->customFeeEnabled());
         const auto prepare_id = wallet->requestPrepareTransaction(); QVERIFY(prepare_id); QTRY_VERIFY(!wallet->preparationBusy());
         QCOMPARE(wallet->preparationState(), WalletModel::PreparationState::PreparationReady);
@@ -314,21 +313,20 @@ private Q_SLOTS:
         const auto address = qmltest::NewAddress(m_app, wallet->name());
         QVERIFY(qmltest::Click(m_app, "sendTabButton")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "0.01"));
-        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending()); QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "17"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->customFeeRateValid());
+        QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3")); QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "17"));
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->customFeeRateValid());
         QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         const auto first = wallet->currentTransaction()->feeAmount()->satoshi();
         QCOMPARE(wallet->currentTransaction()->reviewFeeRate(), QStringLiteral("17.000"));
         QVERIFY(qmltest::Click(m_app, "sendTransactionReviewCloseButton"));
         QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton")); QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
         QCOMPARE(wallet->customFeeRate(), QStringLiteral("17"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending());
+        QTRY_VERIFY(!wallet->feeEstimatePending());
         QVERIFY(qmltest::Click(m_app, "sendReviewButton")); QVERIFY(qmltest::WaitForVisible(m_app, "sendTransactionReviewPage"));
         QCOMPARE(wallet->currentTransaction()->reviewFeeRate(), QStringLiteral("17.000"));
         QCOMPARE(wallet->currentTransaction()->feeAmount()->satoshi(), first);
         const auto reviewed = wallet->currentTransaction();
-        wallet->fees()->choosePreset(2); QTRY_VERIFY(!wallet->fees()->selectionPending());
+        wallet->fees()->choosePreset(2);
         QCOMPARE(reviewed->reviewFeeRate(), QStringLiteral("17.000")); QCOMPARE(reviewed->feeAmount()->satoshi(), first);
         QCOMPARE(qmltest::Rpc(m_app, "getrawmempool").size(), size_t{0});
     }
@@ -429,7 +427,7 @@ private Q_SLOTS:
         auto* recipient = wallet->sendRecipientList()->currentRecipient();
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "")); QVERIFY(qmltest::SetText(m_app, "sendAddressInput", ""));
         QTRY_VERIFY(wallet->maximumRecipient() == nullptr && !wallet->feeEstimatePending() && wallet->fees()->errorText().isEmpty());
-        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", mining)); QTRY_VERIFY(!recipient->validationPending() && recipient->address()->address() == mining);
+        QVERIFY(qmltest::SetText(m_app, "sendAddressInput", mining)); QTRY_VERIFY(recipient->address()->address() == mining);
         QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), recipient);
         QTRY_VERIFY(!wallet->feeEstimatePending() && !wallet->fees()->errorText().isEmpty());
         QCOMPARE(wallet->fees()->errorText(), QStringLiteral("The inputs size exceeds the maximum weight. Please try sending a smaller amount or manually consolidating your wallet's UTXOs"));
@@ -487,8 +485,7 @@ private Q_SLOTS:
         QTRY_VERIFY(recipient->amount()->satoshi() > 0);
         // Settle the validation and send-limits refresh triggered by the initial
         // maximum amount before locking a coin via RPC.
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() &&
-            wallet->availableSendBalanceKnown() && !wallet->feeEstimatePending());
+        QTRY_VERIFY(wallet->availableSendBalanceKnown() && !wallet->feeEstimatePending());
         const auto stale_maximum = recipient->amount()->satoshi();
         const auto coins = qmltest::Rpc(m_app, "listunspent", {}, wallet->name()); QVERIFY(coins.size() > 0);
         UniValue locked{UniValue::VARR}; UniValue input{UniValue::VOBJ};
@@ -605,9 +602,7 @@ private Q_SLOTS:
         QTRY_VERIFY(([&] {
             const auto draft = setup->wallet->sendRecipientList()->draftSnapshot();
             return draft && setup->wallet->sendRecipientList()->allValid()
-                && !setup->wallet->sendRecipientList()->validationPending()
-                && setup->wallet->sendRecipientList()->totalAmountSatoshi() == CAmount{2'000'000}
-                && !setup->wallet->fees()->selectionPending() && !setup->wallet->feeEstimatePending()
+                && setup->wallet->sendRecipientList()->totalAmountSatoshi() == CAmount{2'000'000} && !setup->wallet->feeEstimatePending()
                 && setup->wallet->fees()->estimateFresh()
                 && setup->wallet->fees()->estimateDraftVersion() == QString::number(draft->revision)
                 && setup->wallet->fees()->estimateSelectionVersion() == setup->wallet->fees()->version();
@@ -693,7 +688,7 @@ private Q_SLOTS:
         const auto destination_address = qmltest::NewAddress(m_app, destination->name());
         QVERIFY(qmltest::Click(m_app, "sendTabButton"));
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", destination_address)); QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() && wallet->sendRecipientList()->allValid());
+        QTRY_VERIFY(wallet->sendRecipientList()->allValid());
         QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0);
         auto* review = qmltest::Find(m_app, "sendReviewButton"); QVERIFY(review); QTRY_VERIFY(review->property("enabled").toBool());
         auto* picker = qmltest::Find(m_app, "sendCoinControlPicker"); QVERIFY(picker);
@@ -756,7 +751,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "sendTabButton"));
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", destination_address));
         auto* recipient = wallet->sendRecipientList()->currentRecipient();
-        QTRY_VERIFY(!recipient->validationPending() && recipient->address()->address() == destination_address);
+        QTRY_VERIFY(recipient->address()->address() == destination_address);
         QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), recipient);
         QTRY_VERIFY_WITH_TIMEOUT(wallet->availableSendBalanceKnown() && !wallet->feeEstimatePending() && wallet->estimatedFeeSatoshi() > 0 && recipient->amount()->satoshi() > 0, 30'000);
         // Max and the wallet badge agree on the same policy.
@@ -803,7 +798,6 @@ private Q_SLOTS:
         QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
 
         // Finish the initial preset projection before editing the captured literal.
-        QTRY_VERIFY(!wallet->customFeeTargetPending());
         QTRY_VERIFY(!wallet->feeEstimatePending());
         QTRY_VERIFY(wallet->availableSendBalanceKnown());
         QTRY_COMPARE(qmltest::PropertyOf(m_app, "feeSelectionCustomRateInput", "text").toString(), wallet->customFeeRate());
@@ -814,7 +808,6 @@ private Q_SLOTS:
         if (reject_low_rate) {
             QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "0.1"));
             QTRY_COMPARE(wallet->customFeeRate(), QStringLiteral("0.1"));
-            QTRY_VERIFY(!wallet->fees()->selectionPending());
             QTRY_VERIFY(!wallet->customFeeRateValid());
             QTRY_VERIFY(!wallet->feeEstimatePending());
             QCOMPARE(wallet->estimatedFee(), QString{});
@@ -1057,12 +1050,11 @@ private Q_SLOTS:
         QTRY_COMPARE(wallet->estimatedFeeSatoshi(), original_fee);
         QTRY_COMPARE(wallet->sendRecipientList()->totalAmountSatoshi(), original_amount);
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending() &&
-                    wallet->sendRecipientList()->totalAmountSatoshi() == COIN);
+        QTRY_VERIFY(wallet->sendRecipientList()->totalAmountSatoshi() == COIN);
         QVERIFY(qmltest::Click(m_app, "feeSelectionPickerButton"));
         QVERIFY(qmltest::Click(m_app, "feeSelectionOption3"));
         QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "3"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() &&
+        QTRY_VERIFY(!wallet->feeEstimatePending() &&
                     wallet->fees()->estimateFresh() &&
                     wallet->fees()->estimateSelectionVersion() == wallet->fees()->version());
         QCOMPARE(wallet->sendRecipientList()->totalAmountSatoshi(), COIN);
@@ -1103,7 +1095,6 @@ private Q_SLOTS:
                     << "intent-revision" << wallet->sendRecipientList()->version()
                     << "draft-revision" << (draft ? draft->revision : 0)
                     << "draft-maximum" << (draft ? draft->maximum : 0)
-                    << "draft-pending" << wallet->sendRecipientList()->validationPending()
                     << "selection-pending" << wallet->coinSelectionPending()
                     << "selected-count" << (selected ? qint64(selected->size()) : qint64{-1})
                     << "selected-sats" << wallet->coinsListModel()->totalSelectedSatoshi()
@@ -1127,8 +1118,7 @@ private Q_SLOTS:
         QVERIFY(!max_button->property("enabled").toBool());
         QVERIFY(!review_button->property("enabled").toBool());
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", setup->address));
-        QTRY_VERIFY(!wallet->sendRecipientList()->currentRecipient()->validationPending() &&
-                    wallet->sendRecipientList()->currentRecipient()->isValid());
+        QTRY_VERIFY(wallet->sendRecipientList()->currentRecipient()->isValid());
         QTRY_COMPARE_WITH_TIMEOUT(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), setup->expected_amount, 30'000);
         QTRY_VERIFY(!wallet->feeEstimatePending());
         QCOMPARE(coin_picker->property("currentIndex").toInt(), manual ? 1 : 0);
@@ -1282,10 +1272,9 @@ private Q_SLOTS:
             QCOMPARE(row->property("subtitle").toString(), QStringLiteral("Requested target: %1 blocks").arg(targets[index]));
         }
         QVERIFY(qmltest::Click(m_app, qPrintable(QStringLiteral("feeSelectionOption%1").arg(option))));
-        QTRY_VERIFY(!wallet->fees()->selectionPending());
         if (option == 3) {
             QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "20"));
-            QTRY_VERIFY(!wallet->fees()->selectionPending() && wallet->customFeeRateValid());
+            QTRY_VERIFY(wallet->customFeeRateValid());
             QCOMPARE(wallet->fees()->targetBlocks(), 6);
         } else QCOMPARE(wallet->fees()->targetBlocks(), 2);
         QTRY_VERIFY2(!wallet->feeEstimatePending() && wallet->fees()->estimateFresh(), qPrintable(wallet->fees()->errorText()));
@@ -1318,7 +1307,7 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", second_address));
         QTRY_COMPARE(second->address()->address(), second_address);
         QVERIFY(qmltest::Click(m_app, "sendUseMaximumButton")); QTRY_COMPARE(wallet->maximumRecipient(), second);
-        QTRY_VERIFY(!first->amount()->isSet() && !wallet->sendRecipientList()->validationPending());
+        QTRY_VERIFY(!first->amount()->isSet());
         const QString expected{"Complete recipient 1 before continuing."};
         QCOMPARE(wallet->sendRecipientList()->validationError(), expected);
         QTRY_COMPARE(qmltest::PropertyOf(m_app, "sendPrepareTransactionErrorText", "text").toString(), expected);
@@ -1681,7 +1670,6 @@ private Q_SLOTS:
         QTRY_VERIFY(wallet->customFeeRateValid());
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending());
         if (reverse_maturity || external_lock) {
             if (external_lock) {
                 UniValue input{UniValue::VOBJ}; input.pushKV("txid", selected.hash.GetHex()); input.pushKV("vout", selected.n);
@@ -1719,7 +1707,6 @@ private Q_SLOTS:
             QVERIFY(coins->manualInputSelection());
             QCOMPARE(wallet->sendRecipientList()->currentRecipient()->address()->address(), address);
             QCOMPARE(wallet->sendRecipientList()->currentRecipient()->amount()->satoshi(), qint64{COIN});
-            QTRY_VERIFY(!wallet->customFeeTargetPending());
             QVERIFY2(AwaitPreparation(*wallet), qPrintable(QStringLiteral("preparation=%1, error=%2, feeValid=%3, selected=%4")
                 .arg(int(wallet->preparationState())).arg(wallet->transactionError()).arg(wallet->customFeeRateValid()).arg(wallet->selectedCoins()->size())));
             const auto transaction = wallet->currentTransaction()->getWtx(); QVERIFY(transaction);
@@ -1771,7 +1758,6 @@ private Q_SLOTS:
         auto* picker = qmltest::Find(m_app, "feeSelectionPicker");
         QVERIFY(picker);
         QTRY_VERIFY(!picker->property("opened").toBool());
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->fees()->customDefaultPending());
         QPointer<QQuickItem> field{qobject_cast<QQuickItem*>(qmltest::WaitForVisible(m_app, "feeSelectionCustomRateInput"))};
         QVERIFY(field);
         QTRY_VERIFY(field && field->isEnabled());
@@ -1783,7 +1769,7 @@ private Q_SLOTS:
         QTest::keyClick(field->window(), Qt::Key_5, Qt::NoModifier, 1);
         QTRY_COMPARE(field->property("text").toString(), QStringLiteral(".5"));
         QTRY_COMPARE(wallet->customFeeRate(), QStringLiteral(".5"));
-        QTRY_VERIFY(!wallet->fees()->selectionPending() && !wallet->feeEstimatePending() && wallet->customFeeRateValid());
+        QTRY_VERIFY(!wallet->feeEstimatePending() && wallet->customFeeRateValid());
         const auto prepare_id = wallet->requestPrepareTransaction(); QVERIFY(prepare_id); QTRY_VERIFY(!wallet->preparationBusy());
         QCOMPARE(wallet->preparationState(), WalletModel::PreparationState::PreparationReady);
         auto* review = wallet->currentTransaction(); QVERIFY(review);
@@ -1807,7 +1793,6 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "feeSelectionCustomRateInput", "1"));
         QVERIFY(qmltest::SetText(m_app, "sendAddressInput", destination_address));
         QVERIFY(qmltest::SetText(m_app, "sendAmountInput", "1"));
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending());
         auto* picker = qmltest::Find(m_app, "sendCoinControlPicker");
         QVERIFY(picker);
         QVERIFY(qmltest::Click(m_app, "sendCoinControlPickerOption_1"));

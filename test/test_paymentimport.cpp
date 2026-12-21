@@ -806,7 +806,7 @@ private Q_SLOTS:
             if (!QTest::qWaitFor([&] { pump(); return model.shutdownComplete() && drain.nativeDrained() && commands.quiescent(); }, 3000))
                 QTest::qFail("Original typed import and wallet graph did not physically drain", __FILE__, __LINE__);
         });
-        QVERIFY(QTest::qWaitFor([&] { pump(); return model.capabilitiesKnown() && !model.sendRecipientList()->validationPending(); }, 5000));
+        QVERIFY(QTest::qWaitFor([&] { pump(); return model.capabilitiesKnown(); }, 5000));
         const auto document = psbtfeefixture::Legacy(2, false);
         const auto bytes = psbtwork::SerializeRaw(document);
         auto* operation = importer.requestImportText(QString::fromLatin1(bytes.toBase64()), &model, model.sendRecipientList()->currentRecipient(), &view);
@@ -856,7 +856,7 @@ private Q_SLOTS:
             if (!QTest::qWaitFor([&] { pump(); return model.shutdownComplete() && drain.nativeDrained() && commands.quiescent() && sources.quiescent() && target_gui.empty() && source_gui.empty(); }, 3000))
                 QTest::qFail("Original applied import graph did not physically drain", __FILE__, __LINE__);
         });
-        QVERIFY(QTest::qWaitFor([&] { pump(); return model.capabilitiesKnown() && !model.sendRecipientList()->validationPending(); }, 5000));
+        QVERIFY(QTest::qWaitFor([&] { pump(); return model.capabilitiesKnown(); }, 5000));
         const auto target = model.sendRecipientList()->importTarget(model.sendRecipientList()->currentRecipient()); QVERIFY(target);
         auto lossy = std::make_shared<paymentimport::TargetCallbacks>(*target); int dispatches{0}, queries{0};
         lossy->dispatch = [target, &dispatches](auto key, auto child, auto source, auto, auto failed) {
@@ -887,11 +887,10 @@ private Q_SLOTS:
         });
         const auto opening = model.opening();
         QVERIFY(opening && opening->utilityQueue());
-        QTRY_VERIFY(model.capabilitiesKnown() && !model.sendRecipientList()->validationPending());
+        QTRY_VERIFY(model.capabilitiesKnown());
         auto* recipient = model.sendRecipientList()->currentRecipient();
         QVERIFY(recipient);
         recipient->setLabel(QStringLiteral("private note"));
-        QTRY_VERIFY(!model.sendRecipientList()->validationPending());
         QVERIFY(opening->utilityQueue());
         auto port = model.importTarget(recipient);
         QVERIFY(port);

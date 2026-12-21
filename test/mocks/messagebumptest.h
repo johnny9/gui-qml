@@ -29,10 +29,8 @@ inline bool AwaitMessageVerification(SignVerifyMessageModel& model, const QStrin
 }
 inline bool AwaitMessageAddressValidation(SignVerifyMessageModel& model, const QString& address, bool signing = true)
 {
-    const QPointer<SignVerifyMessageModel> guard{&model};
     if (signing) model.setSigningAddress(address); else model.setVerificationAddress(address);
-    return QTest::qWaitFor([&] { return !guard || !guard->addressValidationPending(); }, 5000) && guard &&
-        (signing ? guard->signingAddressValid() : guard->verificationAddressValid());
+    return signing ? model.signingAddressValid() : model.verificationAddressValid();
 }
 inline bool AwaitBumpPreparation(BumpTransactionModel& model, const QString& txid, unsigned int target)
 {

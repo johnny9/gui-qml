@@ -103,7 +103,7 @@ private Q_SLOTS:
         if (outcome == 2) {
             QVERIFY(model && successor); QCOMPARE(model->count(), 1); QCOMPARE(model->currentRecipient(), successor.data());
             QCOMPARE(successor->label(), QStringLiteral("original clear successor"));
-            QCOMPARE(successor->amount()->unit(), BitcoinAmount::Unit::MicroBTC); QVERIFY(!model->validationPending());
+            QCOMPARE(successor->amount()->unit(), BitcoinAmount::Unit::MicroBTC);
         } else if (outcome == 0) { QVERIFY(model); QCOMPARE(model->count(), 0); }
         else QVERIFY(!model);
     }
@@ -132,7 +132,6 @@ private Q_SLOTS:
         if (outcome == 2) {
             QCOMPARE(model->currentRecipient(), original.data());
             QCOMPARE(original->label(), QStringLiteral("successor"));
-            QVERIFY(!model->validationPending());
         } else if (outcome == 0) { QVERIFY(model); QCOMPARE(model->count(), 0); }
         else QVERIFY(!model);
     }
@@ -215,8 +214,6 @@ private Q_SLOTS:
         auto* recipient = recipients.currentRecipient();
         recipient->setAddress("malformed-address");
         recipient->amount()->setSatoshi(2'000'000);
-        QTRY_VERIFY(!recipient->validationPending());
-        QTRY_VERIFY(!recipients.validationPending());
         QVERIFY(!recipient->addressError().isEmpty());
         QVERIFY(recipient->amount()->inputAcceptable());
         QVERIFY(!recipient->isValid());
@@ -233,8 +230,6 @@ private Q_SLOTS:
         QVERIFY(!recipient->isValid());
 
         recipient->amount()->editInput("0.02");
-        QTRY_VERIFY(!recipient->validationPending());
-        QTRY_VERIFY(!recipients.validationPending());
         QVERIFY(recipient->amount()->inputAcceptable());
         QCOMPARE(recipient->addressError(), address_error);
         QVERIFY(recipient->amountError().isEmpty());
@@ -246,13 +241,11 @@ private Q_SLOTS:
         auto* added = recipients.currentRecipient();
         QVERIFY(added != recipient);
         added->setAddress("second-malformed-address");
-        QTRY_VERIFY(!added->validationPending());
         QVERIFY(!added->addressError().isEmpty());
         recipients.clear();
         QCOMPARE(recipients.count(), 1);
         auto* reset = recipients.currentRecipient();
         reset->setAddress("reset-malformed-address");
-        QTRY_VERIFY(!reset->validationPending());
         QVERIFY(!reset->addressError().isEmpty());
     }
     void clearKeepsCurrentRecipientValidForQmlBindings();
@@ -276,7 +269,6 @@ private Q_SLOTS:
         QCOMPARE(first->message(), QString("Lunch"));
         first->address()->setAddress("edited-address");
         // Provenance is retired by the Domain validation of the settled editor.
-        QTRY_VERIFY(!first->validationPending());
         QTRY_VERIFY(!first->hasPaymentRequest());
         QVERIFY(first->message().isEmpty());
         QCOMPARE(first->label(), QString("Private note"));

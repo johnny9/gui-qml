@@ -14,7 +14,7 @@
 inline bool AwaitPreparation(WalletModel& model, std::optional<QString> passphrase = {}, std::function<void()> pump = {})
 {
     const QPointer<WalletModel> guard{&model};
-    if (!QTest::qWaitFor([&] { if (pump) pump(); return !guard || (!guard->coinSelectionPending() && !guard->sendRecipientList()->validationPending() && !guard->customFeeTargetPending()); }, 5000) || !guard) return false;
+    if (!QTest::qWaitFor([&] { if (pump) pump(); return !guard || !guard->coinSelectionPending(); }, 5000) || !guard) return false;
     const auto prepare_id = passphrase ? model.requestPrepareTransactionWithPassphrase(*passphrase) : model.requestPrepareTransaction();
     if (!prepare_id) return false;
     return QTest::qWaitFor([&] { if (pump) pump(); return !guard || !guard->preparationBusy(); }, 5000) && guard &&

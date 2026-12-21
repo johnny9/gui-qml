@@ -28,7 +28,6 @@ class SendRecipientsListModel : public QAbstractListModel
     Q_PROPERTY(qint64 totalAmountSatoshi READ totalAmountSatoshi NOTIFY totalAmountChanged)
     Q_PROPERTY(bool allValid READ allValid NOTIFY validationChanged)
     Q_PROPERTY(QString validationError READ validationError NOTIFY validationChanged)
-    Q_PROPERTY(bool validationPending READ validationPending NOTIFY validationChanged)
     Q_PROPERTY(bool importPending READ importPending NOTIFY validationChanged)
 public:
     using DraftSnapshot = senddraft::Snapshot;
@@ -71,7 +70,6 @@ public:
     // Test/legacy C++ inspection only. Production capture uses draftSnapshot().
     QList<SendRecipient*> recipients() const;
     qint64 totalAmountSatoshi() const { return m_totalAmount; }
-    bool validationPending() const { return false; }
     bool allValid() const { return !m_closed && !importPending() && m_snapshot && m_snapshot->all_valid; }
     QString validationError() const { return m_error; }
 Q_SIGNALS:

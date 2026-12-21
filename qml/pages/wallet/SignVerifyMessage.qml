@@ -139,7 +139,7 @@ SettingsPage {
                     placeholderText: qsTr("Enter a legacy P2PKH address")
                     address: signAddressModel
                     fieldTextStyle: Theme.text.monoDescription
-                    errorText: signAddressModel.address.length > 0 && root.signVerifyModel && !root.signVerifyModel.addressValidationPending && !root.signVerifyModel.signingAddressValid ? qsTr("Not a valid P2PKH address.") : ""
+                    errorText: signAddressModel.address.length > 0 && root.signVerifyModel && !root.signVerifyModel.signingAddressValid ? qsTr("Not a valid P2PKH address.") : ""
                     readOnly: root.signingComplete
                     showCopyButton: root.signingComplete
                     copyButtonObjectName: "signMessageCopyAddressButton"
@@ -238,7 +238,7 @@ SettingsPage {
                     placeholderText: qsTr("Enter a legacy P2PKH address")
                     address: verifyAddressModel
                     fieldTextStyle: Theme.text.monoDescription
-                    errorText: verifyAddressModel.address.length > 0 && root.signVerifyModel && !root.signVerifyModel.addressValidationPending && !root.signVerifyModel.verificationAddressValid ? qsTr("Not a valid P2PKH address.") : ""
+                    errorText: verifyAddressModel.address.length > 0 && root.signVerifyModel && !root.signVerifyModel.verificationAddressValid ? qsTr("Not a valid P2PKH address.") : ""
                 }
 
                 LabeledTextView {

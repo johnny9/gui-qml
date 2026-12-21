@@ -845,7 +845,6 @@ class MockSendRecipient : public QObject
     Q_PROPERTY(bool isValid MEMBER m_is_valid NOTIFY isValidChanged)
     Q_PROPERTY(quint64 validationVersion MEMBER m_validation_revision NOTIFY isValidChanged)
     Q_PROPERTY(int appliedPaymentRequestCalls READ appliedPaymentRequestCalls NOTIFY paymentRequestChanged)
-    Q_PROPERTY(bool validationPending MEMBER m_validation_pending NOTIFY isValidChanged)
 
 public:
     enum AmountMode { Fixed, Maximum };
@@ -874,7 +873,6 @@ public:
     bool m_has_request{false};
     Q_INVOKABLE void applyPaymentRequest(const QString& address, const QString& label, const QString& message) { m_address.setAddress(address); m_request_label = label; m_message = message; m_has_request = true; Q_EMIT paymentRequestChanged(); }
     bool m_is_valid{true};
-    bool m_validation_pending{false};
     quint64 m_validation_revision{0};
     int appliedPaymentRequestCalls() const { return m_applied_payment_request_calls; }
     int m_applied_payment_request_calls{0};
@@ -906,7 +904,6 @@ class MockRecipientsModel : public QAbstractListModel
     Q_PROPERTY(bool importPending MEMBER m_import_pending NOTIFY validationChanged)
     Q_PROPERTY(bool canAddRecipient READ canAddRecipient NOTIFY countChanged)
     Q_PROPERTY(QString limitError READ limitError CONSTANT)
-    Q_PROPERTY(bool validationPending READ validationPending CONSTANT)
     Q_PROPERTY(QObject* current READ current NOTIFY currentChanged)
     Q_PROPERTY(int currentIndex READ currentIndex WRITE setCurrentIndex NOTIFY currentIndexChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -920,7 +917,6 @@ public:
     void editVersion() { ++m_revision; Q_EMIT versionChanged(); }
     bool canAddRecipient() const { return count() < 25; }
     QString limitError() const { return {}; }
-    bool validationPending() const { return false; }
     enum Roles {
         AddressRole = Qt::UserRole + 1,
         LabelRole,
@@ -1427,7 +1423,6 @@ class MockSignVerifyMessageModel : public QObject
     Q_PROPERTY(QString verificationSignature READ verificationSignature WRITE setVerificationSignature NOTIFY inputsChanged)
     Q_PROPERTY(bool signingAddressValid READ signingAddressValid NOTIFY inputsChanged)
     Q_PROPERTY(bool verificationAddressValid READ verificationAddressValid NOTIFY inputsChanged)
-    Q_PROPERTY(bool addressValidationPending READ addressValidationPending CONSTANT)
     Q_PROPERTY(bool verificationBusy MEMBER m_verify_busy NOTIFY verificationChanged)
     Q_PROPERTY(bool verificationValid MEMBER m_verify_valid NOTIFY verificationChanged)
     Q_PROPERTY(QString verificationText MEMBER m_verify_text NOTIFY verificationChanged)
@@ -1462,7 +1457,6 @@ public:
     bool signingSucceeded() const { return !m_sign_busy && !m_needs_unlock && !m_signature.isEmpty(); }
     bool signingAddressValid() const { return m_sign_address == QStringLiteral("1ValidLegacyAddress"); }
     bool verificationAddressValid() const { return m_verify_address == QStringLiteral("1ValidLegacyAddress"); }
-    bool addressValidationPending() const { return false; }
     void setSignature(const QString& value) { m_signature = value; Q_EMIT signatureChanged(); Q_EMIT signingStateChanged(); }
     void setSigningError(const QString& value) { m_signing_error = value; updatePrompt(); Q_EMIT signingStateChanged(); }
     void setNeedsUnlock(bool value) { m_needs_unlock = value; updatePrompt(); Q_EMIT signingStateChanged(); }
@@ -1956,7 +1950,6 @@ public:
     quint64 m_preparation_ticket{0};
     bool feeEstimatePending() const { return m_fee_estimate_pending; }
     bool preparationBusy() const { return m_preparation_state == PreparationPending; }
-    bool customFeeTargetPending() const { return false; }
     bool coinSelectionPending() const { return false; }
     bool coinSelectionBlocked() const
     {
@@ -2952,9 +2945,9 @@ public:
         if (!m_wallet) return false;
         const auto* recipients = qobject_cast<MockRecipientsModel*>(m_wallet->m_recipients);
         const auto* fees = m_wallet->fees();
-        return recipients && recipients->allValid() && !fees->selectionPending() &&
+        return recipients && recipients->allValid() &&
             !m_wallet->feeEstimatePending() && !m_wallet->preparationBusy() &&
-            !m_wallet->customFeeTargetPending() && !m_wallet->coinSelectionPending() && !m_wallet->coinSelectionBlocked() &&
+            !m_wallet->coinSelectionPending() && !m_wallet->coinSelectionBlocked() &&
             !m_wallet->sendAmountExhaustsBalance() && (!m_wallet->maximumRecipient() || fees->errorText().isEmpty()) &&
             (!m_wallet->customFeeEnabled() || m_wallet->customFeeRateValid());
     }

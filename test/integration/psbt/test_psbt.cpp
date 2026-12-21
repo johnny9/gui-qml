@@ -252,7 +252,6 @@ private Q_SLOTS:
         }
         auto* draft = wallet->sendRecipientList()->currentRecipient(); QVERIFY(draft);
         draft->setAddress(address); draft->amount()->setSatoshi(COIN / 4);
-        QTRY_VERIFY(!wallet->sendRecipientList()->validationPending());
         QCOMPARE(AwaitPsbtImport(*wallet, paths[0]), WalletModel::PsbtImportResult::WalletCanSign);
         const QPointer<TransactionReviewModel> original{wallet->currentTransaction()}; QVERIFY(original);
         const auto original_id = original->txid(), original_fee = original->fee();

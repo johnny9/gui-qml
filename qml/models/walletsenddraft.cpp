@@ -82,7 +82,6 @@ WalletSendDraft::WalletSendDraft(WalletModel& wallet)
     connect(&wallet, &WalletModel::availableChanged, this, &SendDraftInterface::availableChanged);
     connect(&wallet, &WalletModel::feeEstimatePendingChanged, this, &SendDraftInterface::draftReadyChanged);
     connect(&wallet, &WalletModel::preparationChanged, this, &SendDraftInterface::draftReadyChanged);
-    connect(&wallet, &WalletModel::customFeeTargetPendingChanged, this, &SendDraftInterface::draftReadyChanged);
     connect(&wallet, &WalletModel::coinSelectionChanged, this, &SendDraftInterface::draftReadyChanged);
     connect(&wallet, &WalletModel::sendAmountExhaustsBalanceChanged, this, &SendDraftInterface::draftReadyChanged);
     connect(&wallet, &WalletModel::maximumRecipientChanged, this, &SendDraftInterface::draftReadyChanged);
@@ -126,9 +125,9 @@ bool WalletSendDraft::draftReady() const
     if (!wallet) return false;
     const auto* recipients = wallet->sendRecipientList();
     const auto* fees = wallet->fees();
-    return recipients && recipients->allValid() && fees && !fees->selectionPending() &&
+    return recipients && recipients->allValid() && fees &&
         !wallet->feeEstimatePending() && !wallet->preparationBusy() &&
-        !wallet->customFeeTargetPending() && !wallet->coinSelectionPending() && !wallet->coinSelectionBlocked() &&
+        !wallet->coinSelectionPending() && !wallet->coinSelectionBlocked() &&
         !wallet->sendAmountExhaustsBalance() && (!wallet->maximumRecipient() || fees->errorText().isEmpty()) &&
         // Without a usable estimate for the chosen preset, preparation would
         // fail after the password prompt; only a custom rate can continue.

@@ -111,8 +111,7 @@ private Q_SLOTS:
         const auto revision = f.recipients->version();
         const auto snapshot = f.recipients->draftSnapshot(); QVERIFY(snapshot);
         recipient->address()->setAddress(recipient->address()->formattedAddress());
-        QCOMPARE(f.recipients->version(), revision);
-        QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
+        QCOMPARE(f.recipients->version(), revision); QVERIFY(f.recipients->allValid());
         QCOMPARE(f.recipients->draftSnapshot(), snapshot);
         recipient->address()->setAddress(recipient->address()->address());
         QCOMPARE(f.recipients->version(), revision); QVERIFY(f.recipients->allValid());
@@ -127,8 +126,7 @@ private Q_SLOTS:
             const auto snap = f.recipients->draftSnapshot();
             QVERIFY(snap); QCOMPARE(snap->maximum, quint64{0});
         });
-        recipient->amount()->setSatoshi(100000); f.finish(); QVERIFY(observed);
-        QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
+        recipient->amount()->setSatoshi(100000); f.finish(); QVERIFY(observed); QVERIFY(f.recipients->allValid());
         QCOMPARE(f.recipients->maximumRecipient(), nullptr); QCOMPARE(recipient->amountMode(), SendRecipient::AmountMode::Fixed);
     }
     void heldMaximumPublicationCannotOverrideNewerFixedText()
@@ -431,8 +429,7 @@ private Q_SLOTS:
         const auto pending = f.commands.queuedCount();
         amount->setSatoshi(9000); amount->fromDisplay("5"); amount->setUnit(BitcoinAmount::Unit::SAT);
         amount->resetInput(); amount->format(); amount->paste("9", 0, 0);
-        QVERIFY(intents.empty()); QVERIFY(drafts.empty()); QVERIFY(validity.empty());
-        QVERIFY(!first->validationPending()); QVERIFY(!first->isValid());
+        QVERIFY(intents.empty()); QVERIFY(drafts.empty()); QVERIFY(validity.empty()); QVERIFY(!first->isValid());
         QCOMPARE(f.commands.queuedCount(), pending);
         f.recipients.reset();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -441,9 +438,7 @@ private Q_SLOTS:
         QVERIFY(*f.drained); QVERIFY(f.commands.quiescent());
     }
     void validationAndAggregatePublishSynchronously() {
-        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000);
-        QVERIFY(!recipient->validationPending()); QVERIFY(recipient->isValid());
-        QVERIFY(!f.recipients->validationPending()); QVERIFY(f.recipients->allValid());
+        Fixture f; auto* recipient = f.recipients->currentRecipient(); f.fill(recipient, 4, 1000); QVERIFY(recipient->isValid()); QVERIFY(f.recipients->allValid());
         const auto snapshot = f.recipients->draftSnapshot(); QVERIFY(snapshot);
         QCOMPARE(snapshot->total, CAmount{1000}); QCOMPARE(snapshot->recipients.size(), size_t{1});
         QCOMPARE(snapshot->recipients[0].destination, DecodeDestination(Address().toStdString()));
@@ -506,7 +501,7 @@ private Q_SLOTS:
         QPersistentModelIndex front{f.recipients->index(0)};
         const auto original = front.data(SendRecipientsListModel::RecipientRole);
         f.recipients->clearToFront();
-        QCOMPARE(f.recipients->count(), 1); QVERIFY(!f.recipients->validationPending());
+        QCOMPARE(f.recipients->count(), 1);
         QVERIFY(front.isValid());
         QCOMPARE(front.data(SendRecipientsListModel::RecipientRole), original);
         QVERIFY(f.recipients->allValid()); QCOMPARE(f.recipients->totalAmountSatoshi(), qint64{1000});
@@ -539,7 +534,6 @@ private Q_SLOTS:
         SendRecipient recipient{nullptr};
         recipient.setAddress(Address());
         recipient.amount()->setSatoshi(1000);
-        QVERIFY(!recipient.validationPending());
         QVERIFY(recipient.isValid());
     }
 };

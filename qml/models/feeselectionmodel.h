@@ -16,13 +16,11 @@ class FeeRateEntry : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString text READ text NOTIFY changed)
     Q_PROPERTY(bool valid READ valid NOTIFY changed)
-    Q_PROPERTY(bool pending READ pending NOTIFY changed)
     Q_PROPERTY(QString error READ error NOTIFY changed)
 public:
     explicit FeeRateEntry(QObject* parent = nullptr) : QObject(parent) {}
     QString text() const { return m_text; }
     bool valid() const { return m_valid; }
-    bool pending() const { return false; }
     QString error() const { return m_error; }
     Q_INVOKABLE void edit(const QString& text) { Q_EMIT edited(text); }
 Q_SIGNALS:
@@ -45,8 +43,6 @@ public:
     Q_PROPERTY(int presetIndex READ presetIndex NOTIFY selectionChanged)
     Q_PROPERTY(int targetIndex READ targetIndex NOTIFY selectionChanged)
     Q_PROPERTY(FeeRateEntry* customRate READ customRate CONSTANT)
-    Q_PROPERTY(bool selectionPending READ selectionPending NOTIFY selectionChanged)
-    Q_PROPERTY(bool customDefaultPending READ customDefaultPending NOTIFY selectionChanged)
     Q_PROPERTY(bool estimateFresh READ estimateFresh NOTIFY estimateChanged)
     Q_PROPERTY(bool estimatePending READ estimatePending NOTIFY estimateChanged)
     Q_PROPERTY(qint64 estimatedFeeSatoshi READ estimatedFeeSatoshi NOTIFY estimateChanged)
@@ -68,8 +64,6 @@ public:
     int presetIndex() const;
     int targetIndex() const { return m_target_index; }
     FeeRateEntry* customRate() const { return m_rate; }
-    bool selectionPending() const { return false; }
-    bool customDefaultPending() const { return false; }
     std::optional<CAmount> ratePerKvB() const { return m_closed ? std::nullopt : m_parsed_rate; }
     quint64 generation() const { return m_generation; }
     quint64 selectionVersion() const { return m_selection_version; }
