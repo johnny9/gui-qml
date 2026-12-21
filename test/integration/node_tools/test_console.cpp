@@ -63,11 +63,9 @@ class ConsoleIntegrationTests : public QObject
         QPointer<RpcOutputListModel> source{model->outputModel()};
         const int rows = source->rowCount();
         if (view->sourceModel() != source || rows <= 0 || rows > RpcOutputListModel::kMaxRows) return failure(__LINE__);
-        const auto command_status = model->commandStatus();
-        if (!command_status) return failure(__LINE__);
-        const auto result = command_status->result();
-        if (!result || !result->value || result->value->command_id != model->commandId()) return failure(__LINE__);
-        const auto& context = result->value->context;
+        const auto command_id = model->commandId();
+        const auto generation = model->outputGeneration();
+        const auto context = model->commandContext();
         const auto banner = context.target == RpcCommandContext::Target::Node
             ? QStringLiteral("Executing command without any wallet")
             : context.wallet_name.isEmpty() ? QStringLiteral("Executing command using the default wallet")
@@ -87,8 +85,8 @@ class ConsoleIntegrationTests : public QObject
                 const auto value = source->data(source->index(row, 0), role);
                 return original() ? value : QVariant{};
             };
-            if (read(RpcOutputListModel::CommandIdRole).toULongLong() != result->value->command_id ||
-                read(RpcOutputListModel::GenerationRole).toULongLong() != result->value->generation ||
+            if (read(RpcOutputListModel::CommandIdRole).toULongLong() != command_id ||
+                read(RpcOutputListModel::GenerationRole).toULongLong() != generation ||
                 read(RpcOutputListModel::WalletContextRole).toBool() != (context.target == RpcCommandContext::Target::Wallet) ||
                 read(RpcOutputListModel::WalletNameRole).toString() != context.wallet_name) return failure(__LINE__);
             const auto timestamp = read(RpcOutputListModel::TimestampRole);
@@ -475,7 +473,6 @@ private Q_SLOTS:
         model->clear();
         QVERIFY(qmltest::SetText(m_app, "consoleInput", QStringLiteral("getbloc")));
         QVERIFY(QMetaObject::invokeMethod(input, "forceActiveFocus"));
-        QTRY_VERIFY(!model->completionBusy());
         QVERIFY(model->completionSuggestions().contains(QStringLiteral("getblockcount")));
         const auto hover_index = model->completionSuggestions().indexOf(QStringLiteral("getblockcount"));
         const auto hover_name = QStringLiteral("consoleAutocomplete_%1").arg(hover_index);
@@ -509,7 +506,7 @@ private Q_SLOTS:
         const auto tip = qmltest::Call(m_app, &interfaces::Node::executeRpc, "getbestblockhash", UniValue{UniValue::VARR}, "").get_str();
         model->clear();
         QVERIFY(model->submitNodeCommand(QString::fromStdString("waitfornewblock 0 " + tip)));
-        const auto command_status = model->commandStatus(); const auto id = model->commandId();
+        const auto id = model->commandId();
         bool completed{false};
         const auto finish = [&] {
             if (completed) return;
@@ -521,7 +518,7 @@ private Q_SLOTS:
         QTRY_VERIFY(qmltest::RpcCommandRunning(m_app, "waitfornewblock"));
         QVERIFY(qmltest::SetText(m_app, "consoleInput", QStringLiteral("getblock")));
         QVERIFY(QMetaObject::invokeMethod(input, "forceActiveFocus"));
-        QTRY_VERIFY(!model->completionBusy()); QVERIFY(model->completionSuggestions().size() > 1);
+        QVERIFY(model->completionSuggestions().size() > 1);
         QTest::keyClick(m_app.window(), Qt::Key_Down, Qt::NoModifier, 1);
         QTest::keyClick(m_app.window(), Qt::Key_Down, Qt::NoModifier, 1);
         QTest::keyClick(m_app.window(), Qt::Key_Return, Qt::NoModifier, 1);
@@ -542,9 +539,8 @@ private Q_SLOTS:
         QTRY_COMPARE(model->outputGeneration(), generation + 1); QCOMPARE(model->outputModel()->rowCount(), 0);
         QVERIFY(model->executing()); finish(); QVERIFY(waitForOutput());
         QCOMPARE(model->outputModel()->rowCount(), 0); QCOMPARE(input->property("text").toString(), QStringLiteral("getblock"));
-        const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->value); QVERIFY(result->value->attempted);
-        QCOMPARE(result->value->command_id, id); QCOMPARE(result->value->generation, generation);
-        QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::Succeeded);
+        QCOMPARE(model->commandId(), id);
+        QVERIFY(!model->executing());
     }
 
     void consoleLayoutAndOutputStayAlignedAcrossFontSizes()
@@ -624,20 +620,17 @@ private Q_SLOTS:
         QVERIFY(qmltest::SetText(m_app, "consoleInput", "getblockcou"));
         auto* popup = qmltest::WaitForVisible(m_app, "consoleAutocompletePopup");
         QVERIFY(popup);
-        QTRY_VERIFY(!model->completionBusy());
         QVERIFY(model->completionError().isEmpty());
         QCOMPARE(model->completionSuggestions(), QStringList{QStringLiteral("getblockcount")});
         QVERIFY(qmltest::Click(m_app, "consoleAutocomplete_0"));
         QTRY_COMPARE(input->property("text").toString().trimmed(), QStringLiteral("getblockcount"));
         QVERIFY(qmltest::SetText(m_app, "consoleInput", "zzzznotacommand"));
         QTRY_COMPARE(model->completionPrefix(), QStringLiteral("zzzznotacommand"));
-        QTRY_VERIFY(!model->completionBusy());
         QVERIFY(model->completionError().isEmpty());
         QCOMPARE(model->completionSuggestions().size(), 0);
         QTRY_VERIFY(!popup->property("visible").toBool());
         QVERIFY(qmltest::SetText(m_app, "consoleInput", "help get"));
         QVERIFY(qmltest::WaitForVisible(m_app, "consoleAutocompletePopup"));
-        QTRY_VERIFY(!model->completionBusy());
         QVERIFY(model->completionError().isEmpty());
         QVERIFY(!model->completionSuggestions().isEmpty());
         QVERIFY(model->completionSuggestions().first().startsWith("help get"));

@@ -7320,7 +7320,6 @@ class MockRpcConsoleModel : public QObject
     Q_PROPERTY(QString completionPrefix MEMBER m_completion_prefix)
     Q_PROPERTY(QStringList completionSuggestions READ completionSuggestions NOTIFY completionChanged)
     Q_PROPERTY(int clearCount READ clearCount NOTIFY outputCleared)
-    Q_PROPERTY(bool completionBusy READ completionBusy CONSTANT)
     Q_PROPERTY(QString completionError READ completionError CONSTANT)
     Q_PROPERTY(bool executing READ executing CONSTANT)
     Q_PROPERTY(QObject* outputModel READ outputModel CONSTANT)
@@ -7337,7 +7336,6 @@ public:
     QStringList completionSuggestions() const { return m_suggestions; }
     int clearCount() const { return m_clear_count; }
     Q_INVOKABLE void setCompletionSuggestionsForTest(const QStringList& suggestions) { m_suggestions = suggestions; Q_EMIT completionChanged(); }
-    bool completionBusy() const { return false; }
     QString completionError() const { return {}; }
     QObject* outputModel() { return &m_output; }
     Q_INVOKABLE bool submitCommand(const QString&, const QString&) { return false; }

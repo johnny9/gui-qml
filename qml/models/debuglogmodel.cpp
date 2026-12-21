@@ -3,19 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <qml/models/debuglogmodel.h>
-#include <qml/executor.h>
-#include <qml/execution.h>
-#include <qml/guithread.h>
 #include <qml/offguideleter.h>
 
 #include <logging.h>
-#include <util/threadnames.h>
 
 #include <algorithm>
 #include <map>
-#include <stdexcept>
 #include <utility>
-#include <vector>
 
 #ifdef WIN32
 #include <io.h>
@@ -29,13 +23,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
-#include <QMetaObject>
-#include <QObject>
 #include <QRegularExpression>
-#include <QSet>
 #include <QScopeGuard>
+#include <QSet>
 #include <QStringList>
-#include <QTimer>
 #include <QUrl>
 
 static const QRegularExpression TIMESTAMP_RX(
@@ -51,8 +42,6 @@ constexpr qint64 TAIL_READ_BLOCK_SIZE{64 * 1024};
 constexpr qint64 FILE_ANCHOR_SIZE{256};
 constexpr qint64 MAX_DELTA_BYTES{8 * 1024 * 1024};
 
-// Identity is read from the opened file, so a concurrent path replacement
-// cannot combine one file's offsets with another file's identity.
 std::optional<std::array<uint64_t, 4>> FileIdentity(QFile& file)
 {
 #ifdef WIN32
@@ -110,51 +99,50 @@ bool IsLogCategory(const QString& value)
 
 struct DebugLogModel::State {
     std::optional<std::array<uint64_t, 4>> file_identity;
-    QList<LogLine> all, display;
+    QList<LogLine> all;
+    QList<LogLine> display;
     qint64 file_size{-1};
-    QByteArray partial, anchor;
-    bool oversized{false}, has_more{false}, memory_limited{false};
+    QByteArray partial;
+    QByteArray anchor;
+    bool oversized{false};
+    bool has_more{false};
+    bool memory_limited{false};
     int loaded_limit{0};
 };
+
 struct DebugLogModel::Update {
     std::shared_ptr<const QList<LogLine>> display;
-    bool file_opened{false}, did_read{false}, has_more{false}, force_reset{false};
-    QString error, watch_file, watch_parent;
-    int newly_completed{0}, loaded_limit{0};
-    int old_start{0}, new_start{0}, common{0};
-    quint64 generation{0}, activation_generation{0};
-};
-struct DebugLogModel::DrainState {
-    std::atomic_bool disposed{false};
-    std::function<void()> notify;
-};
-struct DebugLogModel::SharedState {
-    explicit SharedState(std::shared_ptr<DrainState> value, std::shared_ptr<execution::WorkerQueue> reads_queue)
-        : drain(std::move(value)), reads(std::move(reads_queue)) {}
-    std::shared_ptr<DrainState> drain;
-    const std::shared_ptr<execution::WorkerQueue> reads;
-    std::mutex mutex;
-    std::shared_ptr<Update> update;
-    bool closed{false};
-    std::atomic_bool cancelled{false};
-    std::function<void()> notify;
+    bool file_opened{false};
+    bool did_read{false};
+    bool has_more{false};
+    bool force_reset{false};
+    QString error;
+    QString watch_file;
+    QString watch_parent;
+    int newly_completed{0};
+    int loaded_limit{0};
+    int old_start{0};
+    int new_start{0};
+    int common{0};
+    quint64 activation_generation{0};
 };
 
 DebugLogModel::DebugLogModel(const fs::path& path, bool log_to_file, execution::Executor& executor,
                              guithread::Post post, QObject* parent)
-    : QAbstractListModel(parent), m_log_path(path), m_log_to_file(log_to_file),
+    : QAbstractListModel(parent),
+      m_log_path(path),
+      m_log_to_file(log_to_file),
+      m_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))),
+      m_post(guithread::ReliablePost(std::move(post))),
+      m_task(std::make_unique<execution::AsyncTask>(
+          m_queue,
+          [this] { if (!m_stopped) Q_EMIT busyChanged(); },
+          m_post)),
       m_state(std::make_shared<State>()),
-      m_open_local_file_fn([](const QString& value) { return QDesktopServices::openUrl(QUrl::fromLocalFile(value)); }),
-      m_drain_state(std::make_shared<DrainState>())
+      m_open_local_file_fn([](const QString& value) { return QDesktopServices::openUrl(QUrl::fromLocalFile(value)); })
 {
-    auto reads = std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool));
-    m_shared = std::make_shared<SharedState>(m_drain_state, std::move(reads));
-    const QPointer<DebugLogModel> observer{this};
-    m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
-        post([observer] { if (observer) observer->receiveUpdate(); });
-    };
-    m_shared->notify = m_drain_state->notify;
-    m_debounce.setSingleShot(true); m_debounce.setInterval(500);
+    m_debounce.setSingleShot(true);
+    m_debounce.setInterval(500);
     connect(&m_debounce, &QTimer::timeout, this, [this] { refresh(); });
     connectFileWatcher();
     if (!m_log_to_file) {
@@ -171,23 +159,14 @@ DebugLogModel::~DebugLogModel()
     finishStop();
 }
 
-DebugLogModel::Snapshot DebugLogModel::snapshot() const
-{
-    if (m_changing_rows || !m_snapshot || static_cast<size_t>(m_snapshot->size()) != m_display_lines.size()) return {};
-    return m_snapshot;
-}
-
 int DebugLogModel::rowCount(const QModelIndex& parent) const
 {
-    if (parent.isValid()) return 0;
-    return int(m_display_lines.size());
+    return parent.isValid() ? 0 : int(m_display_lines.size());
 }
 
 QVariant DebugLogModel::data(const QModelIndex& index, int role) const
 {
-    if (!index.isValid() || index.row() < 0 || size_t(index.row()) >= m_display_lines.size())
-        return {};
-
+    if (!index.isValid() || index.row() < 0 || size_t(index.row()) >= m_display_lines.size()) return {};
     const LogLine& line = m_display_lines.at(size_t(index.row()));
     switch (role) {
     case MessageRole:   return line.message;
@@ -210,158 +189,251 @@ QHash<int, QByteArray> DebugLogModel::roleNames() const
 
 void DebugLogModel::setLoadLimit(int limit)
 {
-    if (m_stopping) return;
+    if (m_stopped) return;
     limit = std::clamp(limit, 1, kMaxLoadLimit);
     if (m_load_limit == limit) return;
     const QPointer<DebugLogModel> observer{this};
-    const auto interest = ++m_interest_revision;
     const int previous_limit = m_load_limit;
     m_load_limit = limit;
     Q_EMIT loadLimitChanged();
-    if (!observer || m_stopping || m_interest_revision != interest) return;
+    if (!observer || m_stopped || m_load_limit != limit) return;
 
-    if (m_load_limit < previous_limit) buildDisplayLines(false);
-    else if (m_active) refresh(true);
+    if (m_load_limit < previous_limit) requestUpdate(/*read_file=*/false, /*full_load=*/false, /*force_reset=*/false);
+    else if (m_active) refresh(/*full_load=*/true);
 }
 
 void DebugLogModel::setActive(bool active)
 {
-    if (m_stopping) return;
-    if (m_active == active) return;
+    if (m_stopped || m_active == active) return;
 
     const QPointer<DebugLogModel> observer{this};
-    const auto interest = ++m_interest_revision;
     m_active = active;
-    ++m_activation_generation;
+    const auto activation = ++m_activation_generation;
     Q_EMIT activeChanged();
-    if (!observer || m_stopping || m_interest_revision != interest) return;
+    if (!observer || m_stopped || m_activation_generation != activation) return;
 
     if (m_active) {
         watchLogPath();
-        // Retained rows can paint immediately on reactivation. Catch up from
-        // the saved file offset unless the retained tail is too narrow.
         refresh(/*full_load=*/m_loaded_limit < m_load_limit);
         return;
     }
 
     m_debounce.stop();
-    const auto watched_files = m_watcher.files();
-    if (!watched_files.isEmpty()) {
-        m_watcher.removePaths(watched_files);
-    }
-    const auto watched_directories = m_watcher.directories();
-    if (!watched_directories.isEmpty()) {
-        m_watcher.removePaths(watched_directories);
-    }
-    m_refresh_pending = false;
-    m_pending_full_load = false;
+    if (const auto files = m_watcher.files(); !files.isEmpty()) m_watcher.removePaths(files);
+    if (const auto dirs = m_watcher.directories(); !dirs.isEmpty()) m_watcher.removePaths(dirs);
+    m_pending.read_file = false;
+    m_pending.full_load = false;
 }
 
 void DebugLogModel::setFilter(const QString& filter)
 {
-    if (m_stopping) return;
+    if (m_stopped) return;
     const auto bounded = filter.left(256);
     if (m_filter == bounded) return;
     const QPointer<DebugLogModel> observer{this};
-    const auto interest = ++m_interest_revision;
     m_filter = bounded;
     Q_EMIT filterChanged();
-    if (!observer || m_stopping || m_interest_revision != interest) return;
-    // Cached rows remain observable while inactive, so keep the display
-    // snapshot in sync even when the page is currently unloaded.
-    buildDisplayLines(/*force_reset=*/true);
+    if (!observer || m_stopped || m_filter != bounded) return;
+    requestUpdate(/*read_file=*/false, /*full_load=*/false, /*force_reset=*/true);
 }
 
 void DebugLogModel::setWarningsAndErrorsOnly(bool warnings_and_errors_only)
 {
-    if (m_stopping) return;
-    if (m_warnings_and_errors_only == warnings_and_errors_only) return;
+    if (m_stopped || m_warnings_and_errors_only == warnings_and_errors_only) return;
     const QPointer<DebugLogModel> observer{this};
-    const auto interest = ++m_interest_revision;
     m_warnings_and_errors_only = warnings_and_errors_only;
     Q_EMIT warningsAndErrorsOnlyChanged();
-    if (!observer || m_stopping || m_interest_revision != interest) return;
-    buildDisplayLines(/*force_reset=*/true);
+    if (!observer || m_stopped || m_warnings_and_errors_only != warnings_and_errors_only) return;
+    requestUpdate(/*read_file=*/false, /*full_load=*/false, /*force_reset=*/true);
 }
 
 void DebugLogModel::refresh(bool full_load)
 {
-    if (!m_active || m_stopping || !m_log_to_file) return;
-    requestUpdate(true, full_load, false);
+    if (!m_active || m_stopped || !m_log_to_file) return;
+    requestUpdate(/*read_file=*/true, full_load, /*force_reset=*/false);
 }
 
 void DebugLogModel::requestUpdate(bool read_file, bool full_load, bool force_reset)
 {
-    if (m_stopping || !m_shared) return;
-    if (m_read_in_flight) {
-        m_refresh_pending |= read_file;
-        m_pending_full_load |= full_load;
-        m_update_pending = true;
-        m_force_reset_pending |= force_reset;
+    if (m_stopped || !m_task) return;
+    if (m_task->busy()) {
+        m_pending.needed = true;
+        m_pending.read_file |= read_file;
+        m_pending.full_load |= full_load;
+        m_pending.force_reset |= force_reset;
         return;
     }
-    force_reset |= std::exchange(m_force_reset_pending, false);
-    const auto shared_state = m_shared;
+
+    force_reset |= std::exchange(m_force_reset_next, false);
     const auto state = m_state;
     const auto path = m_log_path;
     const auto limit = m_load_limit;
     const auto filter = m_filter.left(256);
     const auto warnings = m_warnings_and_errors_only;
-    const auto generation = ++m_work_generation;
     const auto activation = m_activation_generation;
+
     const QPointer<DebugLogModel> observer{this};
-    const auto owns = [observer, shared_state, generation] {
-        return observer && !observer->m_stopping && observer->m_shared == shared_state && observer->m_work_generation == generation;
-    };
-    m_read_in_flight = true;
-    Q_EMIT busyChanged();
-    if (!owns()) return;
-    const auto read_log = [state, shared_state, path, limit, filter, warnings, generation, activation, read_file, full_load, force_reset] {
-        ReadResult read;
-        if (read_file) read = ReadAndFilter(path, limit, full_load, state->file_size,
-            state->partial, state->oversized, state->anchor, state->file_identity, shared_state->cancelled);
-        if (read_file && !read.file_opened && read.error_message.isEmpty() && !shared_state->cancelled.load())
-            read.error_message = QObject::tr("Could not finish reading the debug log. Refresh to try again.");
-        auto update = Reduce(*state, std::move(read), read_file, limit, filter, warnings,
-                             force_reset, QString::fromStdString(path.utf8string()), generation);
-        update->activation_generation = activation;
-        return update;
-    };
-    const auto completed = [shared_state](std::shared_ptr<Update> update) {
-        { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->update = std::move(update); }
-        shared_state->notify();
-    };
-    const auto on_failure = [shared_state, state, generation, activation, read_file](std::exception_ptr) {
-        auto failed = std::make_shared<Update>();
-        failed->display = std::make_shared<const QList<LogLine>>(state->display);
-        failed->generation = generation; failed->activation_generation = activation;
-        failed->did_read = read_file; failed->error = QObject::tr("Could not read debug log.");
-        { std::lock_guard lock{shared_state->mutex}; if (!shared_state->closed) shared_state->update = std::move(failed); }
-        shared_state->notify();
-    };
-    const bool submitted = shared_state->reads->post([read_log, completed, on_failure]() mutable {
-        try {
-            auto update = read_log();
-            completed(std::move(update));
-        } catch (...) {
-            on_failure(std::current_exception());
-        }
-    });
-    if (!owns()) return;
-    if (!submitted) {
-        m_read_in_flight = false;
-        Q_EMIT busyChanged();
-        if (!owns()) return;
+    const bool accepted = m_task->refresh(
+        [state, path, limit, filter, warnings, activation, read_file, full_load, force_reset](
+            const std::atomic_bool& cancel) -> std::shared_ptr<Update> {
+            ReadResult read;
+            if (read_file) {
+                read = ReadAndFilter(path, limit, full_load, state->file_size,
+                                     state->partial, state->oversized, state->anchor,
+                                     state->file_identity, cancel);
+            }
+            if (read_file && !read.file_opened && read.error_message.isEmpty() && !cancel.load(std::memory_order_acquire)) {
+                read.error_message = QObject::tr("Could not finish reading the debug log. Refresh to try again.");
+            }
+            auto update = Reduce(*state, std::move(read), read_file, limit, filter, warnings,
+                                 force_reset, QString::fromStdString(path.utf8string()));
+            update->activation_generation = activation;
+            return update;
+        },
+        [this](std::shared_ptr<Update> update) { applyUpdate(std::move(update)); },
+        [this, state, activation, read_file](std::exception_ptr) {
+            auto failed = std::make_shared<Update>();
+            failed->did_read = read_file;
+            failed->activation_generation = activation;
+            failed->error = tr("Could not read debug log.");
+            applyUpdate(std::move(failed));
+        });
+
+    if (!observer || m_stopped) return;
+    if (!accepted) {
         m_open_error = tr("The debug log could not be read. Try again.");
         Q_EMIT openErrorChanged();
     }
 }
 
+void DebugLogModel::launchPending()
+{
+    if (m_stopped) return;
+    const Pending next = std::exchange(m_pending, {});
+    const bool read = next.read_file && m_active;
+    if (read || next.needed) requestUpdate(read, next.full_load, next.force_reset);
+}
+
+void DebugLogModel::applyUpdate(std::shared_ptr<Update> update)
+{
+    if (m_stopped || !update) return;
+    const auto queue = m_queue;
+    const auto drop_update = qScopeGuard([&] { execution::DropOffGui(queue, std::move(update)); });
+    const QPointer<DebugLogModel> observer{this};
+
+    if (update->did_read && update->activation_generation != m_activation_generation) {
+        // Worker state advanced under an old visit; discard its GUI payload and
+        // require a clean reset when the current visit catches up.
+        m_force_reset_next = true;
+        if (m_active) {
+            m_pending.needed = true;
+            m_pending.read_file = true;
+            m_pending.full_load |= m_loaded_limit < m_load_limit;
+            m_pending.force_reset = true;
+        }
+        launchPending();
+        return;
+    }
+
+    if (update->did_read) {
+        if (m_log_available != update->file_opened) {
+            m_log_available = update->file_opened;
+            Q_EMIT logAvailableChanged();
+            if (!observer || m_stopped) return;
+        }
+        if (m_open_error != update->error) {
+            m_open_error = update->error;
+            Q_EMIT openErrorChanged();
+            if (!observer || m_stopped) return;
+        }
+    }
+
+    if (!update->display) {
+        launchPending();
+        return;
+    }
+
+    m_watch_file = update->watch_file;
+    m_watch_parent = update->watch_parent;
+    watchLogPath();
+    m_loaded_limit = update->loaded_limit;
+    if (m_has_more_lines != update->has_more) {
+        m_has_more_lines = update->has_more;
+        Q_EMIT hasMoreLinesChanged();
+        if (!observer || m_stopped) return;
+    }
+
+    if (update->force_reset) {
+        m_changing_rows = true;
+        beginResetModel();
+        if (!observer) return;
+        auto old_display = std::exchange(m_display_lines, {});
+        endResetModel();
+        if (!observer) return;
+        m_changing_rows = false;
+        execution::DropOffGui(queue, std::move(old_display));
+        if (m_stopped) { finishStop(); return; }
+        update->old_start = update->new_start = update->common = 0;
+    }
+
+    const auto& lines = *update->display;
+    const int tail_target = update->common ? update->old_start + update->common : 0;
+    if (const int tail_remove = int(m_display_lines.size()) - tail_target; tail_remove > 0) {
+        const int first = int(m_display_lines.size()) - tail_remove;
+        m_changing_rows = true;
+        beginRemoveRows({}, first, int(m_display_lines.size()) - 1);
+        if (!observer) return;
+        for (int i = 0; i < tail_remove; ++i) m_display_lines.pop_back();
+        endRemoveRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopped) { finishStop(); return; }
+    }
+    if (const int head_remove = int(m_display_lines.size()) - update->common; head_remove > 0) {
+        m_changing_rows = true;
+        beginRemoveRows({}, 0, head_remove - 1);
+        if (!observer) return;
+        for (int i = 0; i < head_remove; ++i) m_display_lines.pop_front();
+        endRemoveRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopped) { finishStop(); return; }
+    }
+    if (update->new_start > 0) {
+        m_changing_rows = true;
+        beginInsertRows({}, 0, update->new_start - 1);
+        if (!observer) return;
+        for (int i = update->new_start - 1; i >= 0; --i) m_display_lines.push_front(lines[i]);
+        endInsertRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopped) { finishStop(); return; }
+    }
+    const int tail_start = update->new_start + update->common;
+    if (const int tail_insert = int(lines.size()) - tail_start; tail_insert > 0) {
+        const int first = int(m_display_lines.size());
+        m_changing_rows = true;
+        beginInsertRows({}, first, first + tail_insert - 1);
+        if (!observer) return;
+        for (int i = tail_start; i < int(lines.size()); ++i) m_display_lines.push_back(lines[i]);
+        endInsertRows();
+        if (!observer) return;
+        m_changing_rows = false;
+        if (m_stopped) { finishStop(); return; }
+    }
+
+    if (const int newly_completed = update->newly_completed; newly_completed > 0) {
+        Q_EMIT newLinesAdded(std::min(newly_completed, m_load_limit));
+        if (!observer || m_stopped) return;
+    }
+
+    launchPending();
+}
+
 void DebugLogModel::loadMore()
 {
-    if (m_stopping) return;
+    if (m_stopped) return;
     const QPointer<DebugLogModel> observer{this};
-    const auto interest = ++m_interest_revision;
     if (m_load_limit >= kMaxLoadLimit) {
         if (m_has_more_lines) {
             m_has_more_lines = false;
@@ -369,26 +441,22 @@ void DebugLogModel::loadMore()
         }
         return;
     }
-    m_load_limit = std::min(m_load_limit + 1000, kMaxLoadLimit);
+    const int next_limit = std::min(m_load_limit + 1000, kMaxLoadLimit);
+    m_load_limit = next_limit;
     Q_EMIT loadLimitChanged();
-    if (!observer || m_stopping || m_interest_revision != interest) return;
-    refresh(true);
+    if (!observer || m_stopped || m_load_limit != next_limit) return;
+    refresh(/*full_load=*/true);
 }
 
 bool DebugLogModel::openLogFile()
 {
     const QString path_str = QString::fromStdString(m_log_path.utf8string());
-    // A missing log is a state of the log, not the outcome of this click, so
-    // it is left to the background reader to report and keep reporting. The
-    // UI disables this action while the log is unavailable; the check remains
-    // because the method is invokable from QML at any time. With file logging
-    // off, a file at the path is stale and must not be handed out either.
-    if (m_stopping || !m_log_to_file || !m_log_available) return false;
+    if (m_stopped || !m_log_to_file || !m_log_available) return false;
     const QPointer<DebugLogModel> observer{this};
-    const auto action = ++m_native_action_revision;
+    const auto token = ++m_open_generation;
     const auto open_file = m_open_local_file_fn;
     const bool ok = open_file(path_str);
-    if (!observer || m_stopping || m_native_action_revision != action) return ok;
+    if (!observer || m_stopped || m_open_generation != token) return ok;
     if (!ok) {
         m_external_open_error = tr("Could not open debug log file. "
                                    "No application is associated with this file type.");
@@ -404,63 +472,46 @@ bool DebugLogModel::openLogFile()
 
 void DebugLogModel::clearOpenError()
 {
-    if (m_stopping || m_external_open_error.isEmpty()) return;
-    ++m_native_action_revision;
+    if (m_stopped || m_external_open_error.isEmpty()) return;
+    ++m_open_generation;
     m_external_open_error.clear();
     Q_EMIT openErrorChanged();
 }
 
 void DebugLogModel::stop()
 {
-    if (std::exchange(m_shutdown_started, true)) return;
-    m_stopping = true; ++m_work_generation; ++m_interest_revision;
+    if (std::exchange(m_stopped, true)) return;
     m_debounce.stop();
-    if (m_shared) {
-        m_shared->cancelled = true;
-        std::lock_guard lock{m_shared->mutex};
-        m_shared->closed = true;
-    }
-    const auto files = m_watcher.files(); if (!files.isEmpty()) m_watcher.removePaths(files);
-    const auto dirs = m_watcher.directories(); if (!dirs.isEmpty()) m_watcher.removePaths(dirs);
+    if (const auto files = m_watcher.files(); !files.isEmpty()) m_watcher.removePaths(files);
+    if (const auto dirs = m_watcher.directories(); !dirs.isEmpty()) m_watcher.removePaths(dirs);
+    if (m_task) m_task->close();
     if (!m_changing_rows) finishStop();
 }
 
 void DebugLogModel::finishStop()
 {
-    if (!m_shutdown_started || m_changing_rows) return;
-    if (auto shared_state = std::exchange(m_shared, {})) {
-        std::shared_ptr<Update> shared_update;
-        {
-            std::lock_guard lock{shared_state->mutex};
-            shared_update = std::exchange(shared_state->update, {});
-        }
-        auto reads = shared_state->reads;
-        reads->close();
-        reads->whenDrained([drain = m_drain_state,
+    if (!m_stopped || m_changing_rows) return;
+    if (auto queue = std::exchange(m_queue, {})) {
+        queue->close();
+        const QPointer<DebugLogModel> observer{this};
+        queue->whenDrained([observer, post = m_post,
                             old_display = std::exchange(m_display_lines, {}),
-                            old_update = std::exchange(m_update, {}),
-                            old_state = std::exchange(m_state, {}),
-                            old_snapshot = std::exchange(m_snapshot, {}),
-                            shared_update = std::move(shared_update)]() mutable {
+                            old_state = std::exchange(m_state, {})]() mutable {
             old_display.clear();
-            old_update.reset();
             old_state.reset();
-            old_snapshot.reset();
-            shared_update.reset();
-            drain->disposed = true;
-            try { drain->notify(); } catch (...) {}
+            post([observer] { if (observer) observer->finishDrain(); });
         });
     }
-    finishDrain();
 }
 
 void DebugLogModel::finishDrain()
 {
-    if (m_destroying || !m_shutdown_started || m_drained || !m_drain_state->disposed) return;
-    m_drained = true; Q_EMIT drained();
+    if (m_destroying || !m_stopped || m_drained) return;
+    m_drained = true;
+    Q_EMIT drained();
 }
 
-// ── Private ──────────────────────────────────────────────────────────────────
+// ── Private file reading & parsing ───────────────────────────────────────────
 
 DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
                                                       int load_limit,
@@ -489,9 +540,6 @@ DebugLogModel::ReadResult DebugLogModel::ReadAndFilter(const fs::path& log_path,
     result.file_opened = true;
     result.file_identity = FileIdentity(file);
 
-    // Validate bytes at the old end-of-file before trusting the saved offset.
-    // Identity detects replacement even when the suffix is unchanged. The
-    // anchor additionally detects truncation/rewrite of the same open file.
     const qint64 snapshot_size = file.size();
     bool continuity_valid = result.file_identity && previous_identity
         && (*result.file_identity)[0] == (*previous_identity)[0]
@@ -598,9 +646,6 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
     result.file_size = file.size();
     result.file_anchor = ReadAnchor(file, result.file_size);
 
-    // Find the final newline without accumulating the unfinished suffix on
-    // every backward step. Bitcoin Core normally writes newline-terminated
-    // entries, but the viewer can observe an in-progress or interrupted write.
     qint64 complete_end{-1};
     qint64 cursor = result.file_size;
     qint64 scanned{0};
@@ -633,9 +678,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
         result.trailing_partial = file.read(partial_size);
         if (result.trailing_partial.size() != partial_size) return {};
     }
-    if (complete_end < 0) {
-        return result;
-    }
+    if (complete_end < 0) return result;
 
     const int target = std::min(load_limit, kMaxLoadLimit) + 1;
     QList<LogLine> newest_first;
@@ -646,9 +689,6 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
     bool discarding_oversized_line{false};
     cursor = complete_end;
 
-    // Process complete lines from newest to oldest. At most one boundary-
-    // spanning line is carried. If it exceeds the viewer limit, discard its
-    // remaining prefix until the preceding newline restores framing.
     while (cursor > 0 && newest_first.size() < target) {
         if (cancelled.load(std::memory_order_relaxed)) return {};
         if (scanned >= MAX_DELTA_BYTES) { byte_limited = true; break; }
@@ -661,10 +701,7 @@ DebugLogModel::ReadResult DebugLogModel::ReadTail(const fs::path& log_path,
         QByteArray data;
         if (discarding_oversized_line) {
             const qsizetype preceding_newline = chunk.lastIndexOf('\n');
-            if (preceding_newline < 0) {
-                cursor = start;
-                continue;
-            }
+            if (preceding_newline < 0) { cursor = start; continue; }
             data = chunk.first(preceding_newline + 1);
             discarding_oversized_line = false;
         } else {
@@ -730,12 +767,8 @@ QList<DebugLogModel::LogLine> DebugLogModel::ParseCompleteLines(
     qsizetype scan_end = bytes.size();
     while (scan_end > 0 && result.size() < max_filtered_lines) {
         if (cancelled.load(std::memory_order_relaxed)) return {};
-        const qsizetype terminator = bytes.at(scan_end - 1) == '\n'
-            ? scan_end - 1
-            : scan_end;
-        const qsizetype previous_newline = terminator > 0
-            ? bytes.lastIndexOf('\n', terminator - 1)
-            : -1;
+        const qsizetype terminator = bytes.at(scan_end - 1) == '\n' ? scan_end - 1 : scan_end;
+        const qsizetype previous_newline = terminator > 0 ? bytes.lastIndexOf('\n', terminator - 1) : -1;
         const qsizetype start = previous_newline + 1;
         const qsizetype line_size = terminator - start;
         if (line_size <= kMaxLogLineBytes) {
@@ -770,20 +803,21 @@ QList<DebugLogModel::LogLine> DebugLogModel::ParseCompleteLines(
 
 std::shared_ptr<DebugLogModel::Update> DebugLogModel::Reduce(State& state, ReadResult read,
     bool did_read, int limit, const QString& filter, bool warnings_only, bool force_reset,
-    const QString& path, quint64 generation)
+    const QString& path)
 {
     auto result = std::make_shared<Update>();
-    result->generation = generation; result->did_read = did_read;
-    result->file_opened = read.file_opened; result->error = read.error_message;
-    // Filesystem details are obtained here; QFileSystemWatcher registration is
-    // the only necessary GUI/native transfer left in watchLogPath().
+    result->did_read = did_read;
+    result->file_opened = read.file_opened;
+    result->error = read.error_message;
     const QFileInfo info(path);
     result->watch_file = info.isFile() ? path : QString{};
     result->watch_parent = info.absolutePath();
     if (did_read && read.file_opened) {
         state.file_identity = read.file_identity;
-        state.file_size = read.file_size; state.partial = std::move(read.trailing_partial);
-        state.oversized = read.discarding_oversized_line; state.anchor = std::move(read.file_anchor);
+        state.file_size = read.file_size;
+        state.partial = std::move(read.trailing_partial);
+        state.oversized = read.discarding_oversized_line;
+        state.anchor = std::move(read.file_anchor);
         if (read.full_snapshot) {
             if (read.lines.size() > limit) read.lines.resize(limit);
             std::reverse(read.lines.begin(), read.lines.end());
@@ -806,18 +840,21 @@ std::shared_ptr<DebugLogModel::Update> DebugLogModel::Reduce(State& state, ReadR
         const auto& line = state.all[i];
         const qsizetype size = sizeof(LogLine) + 2 * (line.message.size() + line.timestamp.size());
         if (bytes + size > MAX_DELTA_BYTES) { byte_limited = true; break; }
-        bytes += size; ++keep;
+        bytes += size;
+        ++keep;
     }
-    if (keep < state.all.size()) { state.all = state.all.last(keep); state.has_more = true; }
+    if (keep < state.all.size()) {
+        state.all = state.all.last(keep);
+        state.has_more = true;
+    }
     state.memory_limited |= byte_limited;
     state.loaded_limit = std::min(state.loaded_limit, limit);
     result->has_more = state.has_more && limit < kMaxLoadLimit;
     result->loaded_limit = state.loaded_limit;
+
     auto display = std::make_shared<QList<LogLine>>();
     qsizetype display_bytes{0};
     bool display_limited{state.memory_limited};
-    // Retain the newest records under both limits. Chunks are temporarily
-    // accumulated newest first, then reversed on this background queue.
     for (auto entry = state.all.crbegin(); entry != state.all.crend(); ++entry) {
         const auto& line = *entry;
         if (warnings_only && !line.is_error && !line.is_warning) continue;
@@ -831,15 +868,21 @@ std::shared_ptr<DebugLogModel::Update> DebugLogModel::Reduce(State& state, ReadR
             auto row = line;
             qsizetype count = std::min(qsizetype{1024}, line.message.size() - offset);
             if (count > 0 && offset + count < line.message.size() && line.message[offset + count - 1].isHighSurrogate()) --count;
-            row.message = line.message.mid(offset, count); row.chunk = chunk;
+            row.message = line.message.mid(offset, count);
+            row.chunk = chunk;
             if (chunk) row.timestamp.clear();
-            chunks.append(std::move(row)); offset += std::max(qsizetype{1}, count);
+            chunks.append(std::move(row));
+            offset += std::max(qsizetype{1}, count);
         }
         bool full{false};
         for (auto row = chunks.crbegin(); row != chunks.crend(); ++row) {
-            const qsizetype bytes = sizeof(LogLine) + 2 * (row->message.size() + row->timestamp.size());
-            if (display->size() >= kMaxLoadLimit - 1 || display_bytes + bytes > MAX_DELTA_BYTES - 1024) { full = display_limited = true; break; }
-            display_bytes += bytes; display->append(*row);
+            const qsizetype row_bytes = sizeof(LogLine) + 2 * (row->message.size() + row->timestamp.size());
+            if (display->size() >= kMaxLoadLimit - 1 || display_bytes + row_bytes > MAX_DELTA_BYTES - 1024) {
+                full = display_limited = true;
+                break;
+            }
+            display_bytes += row_bytes;
+            display->append(*row);
         }
         if (full) break;
     }
@@ -849,21 +892,21 @@ std::shared_ptr<DebugLogModel::Update> DebugLogModel::Reduce(State& state, ReadR
         notice.message = QObject::tr("[Older output omitted by the viewer limit. Open debug.log for the full log.]");
         display->prepend(std::move(notice));
     }
-    // Calculate the stable contiguous overlap off GUI. Physical byte offset
-    // plus chunk ordinal remains stable across incremental append/filtering.
     if (!force_reset) {
-        // Qt 6.4's pair-key hash combiner shifts its unsigned seed with
-        // intentional wraparound, which fails the pinned integer checks.
-        // This Domain-local index needs exact key lookup, not hashing.
         std::map<std::pair<qint64, int>, int> positions;
-        for (int i = 0; i < display->size(); ++i) positions.insert_or_assign({display->at(i).source_offset, display->at(i).chunk}, i);
+        for (int i = 0; i < display->size(); ++i) {
+            positions.insert_or_assign({display->at(i).source_offset, display->at(i).chunk}, i);
+        }
         for (int i = 0; i < state.display.size(); ++i) {
             const auto& row = state.display.at(i);
             const auto found = positions.find({row.source_offset, row.chunk});
             if (found == positions.cend() || !(row == display->at(found->second))) continue;
-            result->old_start = i; result->new_start = found->second;
+            result->old_start = i;
+            result->new_start = found->second;
             while (i + result->common < state.display.size() && found->second + result->common < display->size()
-                && state.display.at(i + result->common) == display->at(found->second + result->common)) ++result->common;
+                   && state.display.at(i + result->common) == display->at(found->second + result->common)) {
+                ++result->common;
+            }
             break;
         }
     }
@@ -873,170 +916,17 @@ std::shared_ptr<DebugLogModel::Update> DebugLogModel::Reduce(State& state, ReadR
     return result;
 }
 
-void DebugLogModel::receiveUpdate()
-{
-    if (m_stopping) { m_read_in_flight = false; finishDrain(); return; }
-    const auto shared_state = m_shared;
-    if (!shared_state) return;
-    const QPointer<DebugLogModel> observer{this};
-    const auto generation = m_work_generation;
-    const auto owns = [observer, shared_state, generation] {
-        return observer && !observer->m_stopping && observer->m_shared == shared_state && observer->m_work_generation == generation;
-    };
-    std::shared_ptr<Update> update;
-    {
-        std::lock_guard lock{shared_state->mutex};
-        update = std::exchange(shared_state->update, {});
-    }
-    if (!update) return;
-    const auto drop_update = qScopeGuard([&] { execution::DropOffGui(shared_state->reads, std::move(update)); });
-    if (update->did_read && update->activation_generation != m_activation_generation) {
-        // Accepted reads still finish and close. A different activation owns
-        // its own visible read; unrelated commands are never cancelled.
-        m_read_in_flight = false;
-        const bool read = m_active;
-        const bool full = std::exchange(m_pending_full_load, false) || m_loaded_limit < m_load_limit;
-        const bool was_pending = std::exchange(m_update_pending, false);
-        // Native reduction has advanced, but the GUI never attached its old
-        // overlap. The successor must publish a complete coherent snapshot.
-        m_force_reset_pending = true;
-        m_refresh_pending = false;
-        Q_EMIT busyChanged();
-        if (!owns()) return;
-        if (read || was_pending) requestUpdate(read, full, true);
-        return;
-    }
-    m_update = update;
-    if (update->did_read) {
-        if (m_log_available != update->file_opened) {
-            m_log_available = update->file_opened; Q_EMIT logAvailableChanged();
-            if (!owns()) return;
-        }
-        if (m_open_error != update->error) {
-            m_open_error = update->error; Q_EMIT openErrorChanged();
-            if (!owns()) return;
-        }
-    }
-    m_watch_file = update->watch_file; m_watch_parent = update->watch_parent; watchLogPath();
-    m_loaded_limit = update->loaded_limit;
-    if (m_has_more_lines != update->has_more) {
-        m_has_more_lines = update->has_more; Q_EMIT hasMoreLinesChanged();
-        if (!owns()) return;
-    }
-    if (update->force_reset) {
-        m_changing_rows = true;
-        beginResetModel();
-        if (!observer) return;
-        auto old_snapshot = std::exchange(m_snapshot, {});
-        auto old_display = std::exchange(m_display_lines, {});
-        execution::DropOffGui(shared_state->reads, std::move(old_snapshot));
-        execution::DropOffGui(shared_state->reads, std::move(old_display));
-        if (!observer) return;
-        endResetModel();
-        if (!observer) return;
-        m_changing_rows = false;
-        if (m_stopping) { finishStop(); return; }
-        if (!owns()) return;
-        update->old_start = update->new_start = update->common = 0;
-    }
-    applyUpdate();
-}
-
-void DebugLogModel::applyUpdate()
-{
-    if (m_stopping || m_changing_rows || !m_update) return;
-    const auto shared_state = m_shared;
-    auto frame = m_update;
-    const auto drop_frame = qScopeGuard([&] { execution::DropOffGui(shared_state->reads, std::move(frame)); });
-    const QPointer<DebugLogModel> observer{this};
-    const auto generation = m_work_generation;
-    const auto owns = [&] {
-        return observer && !observer->m_stopping && observer->m_shared == shared_state &&
-            observer->m_work_generation == generation && observer->m_update == frame;
-    };
-    const auto& update = *frame;
-    const auto& lines = *update.display;
-
-    // Apply all structural changes in a single GUI turn with at most 4 batched range signals.
-    const int tail_target = update.common ? update.old_start + update.common : 0;
-    if (const int tail_remove = int(m_display_lines.size()) - tail_target; tail_remove > 0) {
-        const int first = int(m_display_lines.size()) - tail_remove;
-        m_changing_rows = true;
-        beginRemoveRows({}, first, int(m_display_lines.size()) - 1);
-        if (!observer) return;
-        for (int i = 0; i < tail_remove; ++i) m_display_lines.pop_back();
-        endRemoveRows();
-        if (!observer) return;
-        m_changing_rows = false;
-        if (m_stopping) { finishStop(); return; }
-        if (!owns()) return;
-    }
-    if (const int head_remove = int(m_display_lines.size()) - update.common; head_remove > 0) {
-        m_changing_rows = true;
-        beginRemoveRows({}, 0, head_remove - 1);
-        if (!observer) return;
-        for (int i = 0; i < head_remove; ++i) m_display_lines.pop_front();
-        endRemoveRows();
-        if (!observer) return;
-        m_changing_rows = false;
-        if (m_stopping) { finishStop(); return; }
-        if (!owns()) return;
-    }
-    if (update.new_start > 0) {
-        m_changing_rows = true;
-        beginInsertRows({}, 0, update.new_start - 1);
-        if (!observer) return;
-        for (int i = update.new_start - 1; i >= 0; --i) m_display_lines.push_front(lines[i]);
-        endInsertRows();
-        if (!observer) return;
-        m_changing_rows = false;
-        if (m_stopping) { finishStop(); return; }
-        if (!owns()) return;
-    }
-    const int tail_start = update.new_start + update.common;
-    if (const int tail_insert = int(lines.size()) - tail_start; tail_insert > 0) {
-        const int first = int(m_display_lines.size());
-        m_changing_rows = true;
-        beginInsertRows({}, first, first + tail_insert - 1);
-        if (!observer) return;
-        for (int i = tail_start; i < int(lines.size()); ++i) m_display_lines.push_back(lines[i]);
-        endInsertRows();
-        if (!observer) return;
-        m_changing_rows = false;
-        if (m_stopping) { finishStop(); return; }
-        if (!owns()) return;
-    }
-    auto old_snapshot = std::exchange(m_snapshot, update.display);
-    const int newly_completed = update.newly_completed;
-    auto old_update = std::exchange(m_update, {});
-    execution::DropOffGui(shared_state->reads, std::move(old_snapshot));
-    execution::DropOffGui(shared_state->reads, std::move(old_update));
-    if (!observer || m_stopping || m_work_generation != generation) return;
-    m_read_in_flight = false;
-    Q_EMIT busyChanged();
-    if (!observer || m_stopping || m_work_generation != generation) return;
-    if (newly_completed) {
-        Q_EMIT newLinesAdded(std::min(newly_completed, m_load_limit));
-        if (!observer || m_stopping || m_work_generation != generation) return;
-    }
-    const bool read = std::exchange(m_refresh_pending, false);
-    const bool full = std::exchange(m_pending_full_load, false);
-    const bool was_pending = std::exchange(m_update_pending, false);
-    const bool reset = std::exchange(m_force_reset_pending, false);
-    if ((read && m_active) || was_pending) requestUpdate(read && m_active, full, reset);
-}
-
 void DebugLogModel::connectFileWatcher()
 {
     connect(&m_watcher, &QFileSystemWatcher::fileChanged,
             this, [this](const QString&) {
-                if (!m_active || m_stopping) return;
+                if (!m_active || m_stopped) return;
                 watchLogPath();
                 m_debounce.start();
             });
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged,
             this, [this](const QString&) {
-                if (!m_active || m_stopping) return;
+                if (!m_active || m_stopped) return;
                 watchLogPath();
                 m_debounce.start();
             });
@@ -1044,20 +934,17 @@ void DebugLogModel::connectFileWatcher()
 
 void DebugLogModel::watchLogPath()
 {
-    if (!m_active || m_stopping || !m_log_to_file) return;
+    if (!m_active || m_stopped || !m_log_to_file) return;
     const auto files = m_watcher.files();
     if (!m_watch_file.isEmpty() && !files.contains(m_watch_file)) m_watcher.addPath(m_watch_file);
     if (!m_watch_file.isEmpty() && m_watcher.files().contains(m_watch_file)) {
-        const auto dirs = m_watcher.directories(); if (!dirs.isEmpty()) m_watcher.removePaths(dirs);
+        if (const auto dirs = m_watcher.directories(); !dirs.isEmpty()) m_watcher.removePaths(dirs);
         return;
     }
     if (!files.isEmpty()) m_watcher.removePaths(files);
-    if (!m_watch_parent.isEmpty() && !m_watcher.directories().contains(m_watch_parent)) m_watcher.addPath(m_watch_parent);
-}
-
-void DebugLogModel::buildDisplayLines(bool force_reset)
-{
-    requestUpdate(false, false, force_reset);
+    if (!m_watch_parent.isEmpty() && !m_watcher.directories().contains(m_watch_parent)) {
+        m_watcher.addPath(m_watch_parent);
+    }
 }
 
 void DebugLogModel::PopulateParsedFields(LogLine& entry, const QString& raw_message)
@@ -1114,8 +1001,7 @@ void DebugLogModel::PopulateParsedFields(LogLine& entry, const QString& raw_mess
 
 QString DebugLogModel::FormatTime(const QString& utc_seconds)
 {
-    const QDateTime utc_time = QDateTime::fromString(
-        utc_seconds + QLatin1Char('Z'), Qt::ISODate);
+    const QDateTime utc_time = QDateTime::fromString(utc_seconds + QLatin1Char('Z'), Qt::ISODate);
     return utc_time.isValid()
         ? utc_time.toLocalTime().toString(QStringLiteral("HH:mm:ss"))
         : utc_seconds.right(8);

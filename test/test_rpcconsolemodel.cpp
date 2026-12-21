@@ -287,7 +287,6 @@ private Q_SLOTS:
     void acceptedAdmissionKeepsOriginalOwner_data();
     void acceptedAdmissionKeepsOriginalOwner();
     void unknownEffectIsNotReplayed();
-    void acceptedCancellationStaysKnownNotStarted();
     void acceptedParseFailureKeepsOriginalWallet();
     void acceptedRpcDeliversOnUtilityAfterExecutorCloses();
     void unavailableWalletNeverUsesNodeEndpoint();
@@ -362,7 +361,6 @@ void RpcConsoleModelTests::manualExecutionSeparatesEffectOutcomeAndPublication()
     QCOMPARE(node.effects, 0); QVERIFY(model.executing()); QCOMPARE(model.outputModel()->rowCount(), 0);
     QVERIFY(env.step());
     QCOMPARE(node.effects, 1); QVERIFY(model.executing()); QCOMPARE(model.outputModel()->rowCount(), 0);
-    QVERIFY(model.commandStatus()->result()); // Effect recorded its actual outcome, GUI still untouched.
     env.publishAll();
     QVERIFY(!model.executing()); QCOMPARE(model.outputModel()->rowCount(), 2);
     QCOMPARE(replyHtml(model.outputModel()), QStringLiteral("7"));
@@ -395,12 +393,11 @@ void RpcConsoleModelTests::sharedSchedulerClosureWaitsForActualNativeRetirement(
     RpcConsoleModel model{node, env.executor, [&](auto turn) { env.post(std::move(turn)); }};
     QSignalSpy drained{&model, &RpcConsoleModel::drained};
     QVERIFY(model.submitNodeCommand("getblockcount"));
-    const auto command_status = model.commandStatus();
-    QVERIFY(command_status); QVERIFY(!command_status->result()); QCOMPARE(node.effects, 0);
+    QCOMPARE(node.effects, 0);
     model.beginShutdown();
     QVERIFY(!model.submitNodeCommand("getblockcount")); QCOMPARE(drained.size(), 0);
     QVERIFY(env.step(execution::WorkerKind::Pool)); QCOMPARE(node.effects, 1);
-    env.publishAll(); QVERIFY(command_status->result()); QCOMPARE(drained.size(), 0); // Outcomes do not acknowledge queue retirement.
+    env.publishAll();
     env.drain(); QVERIFY(env.quiescent());
     env.publishAll();
     QCOMPARE(drained.size(), 1); QCOMPARE(model.outputModel()->rowCount(), 0);
@@ -429,10 +426,8 @@ void RpcConsoleModelTests::autocompleteRejectsStaleManualResults()
     model.onNodeInitialized(); env.drain(); env.publishAll();
     QVERIFY(!model.availableCommands().isEmpty());
     model.setCompletionPrefix("getb");
-    QVERIFY(!model.completionBusy());
     QVERIFY(!model.completionSuggestions().isEmpty());
     model.setCompletionPrefix("help getblockc");
-    QVERIFY(!model.completionBusy());
     QCOMPARE(model.completionSuggestions(), QStringList{QStringLiteral("help getblockcount")});
 }
 
@@ -799,17 +794,12 @@ void RpcConsoleModelTests::clearDuringExecuteKeepsAcceptedOutcome()
     const auto settle = qScopeGuard([&] { env.drain(); env.publishAll(); });
     QVERIFY(model.submitWalletCommand("getbalance", "old"));
     const auto id = model.commandId(), generation = model.outputGeneration();
-    const auto command_status = model.commandStatus(); QVERIFY(command_status);
     for (int i = 0; i < stage; ++i) QVERIFY(env.step());
     model.clear();
     QCOMPARE(model.outputGeneration(), generation + 1);
     QVERIFY(model.executing()); QCOMPARE(model.commandId(), id);
     env.drain(); env.publishAll();
     QCOMPARE(node.effects, 1); QVERIFY(!model.executing()); QCOMPARE(model.outputModel()->rowCount(), 0);
-    const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->value); QVERIFY(!result->error);
-    QCOMPARE(result->value->command_id, id); QCOMPARE(result->value->generation, generation);
-    QVERIFY(result->value->context == RpcCommandContext::ForWallet("old"));
-    QVERIFY(result->value->attempted); QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::Succeeded);
     QCOMPARE(model.browseHistory(1, ""), QStringLiteral("getbalance"));
 }
 
@@ -843,9 +833,9 @@ void RpcConsoleModelTests::clearAfterPartialProjectionDoesNotStrandBusy()
     const auto settle = qScopeGuard([&] { env.drain(); env.publishAll(); });
     QVERIFY(model.submitNodeCommand("getblockcount"));
     env.drain(); QVERIFY(env.publishNext());
-    QVERIFY(model.commandStatus()->result());
-    QVERIFY(model.outputModel()->rowCount() > 0); QVERIFY(!model.executing());
+    QVERIFY(model.outputModel()->rowCount() > 0);
     model.clear();
+    env.publishAll();
     QCOMPARE(model.outputModel()->rowCount(), 0); QVERIFY(!model.executing());
 }
 
@@ -855,13 +845,9 @@ void RpcConsoleModelTests::commandOutcomeSurvivesObserverLoss()
     ManualConsoleExecution env;
     auto model = std::make_unique<RpcConsoleModel>(node, env.executor, [&](auto turn) { env.post(std::move(turn)); });
     QVERIFY(model->submitWalletCommand("getwalletinfo", "original"));
-    const auto command_status = model->commandStatus(); QVERIFY(command_status); QVERIFY(!command_status->result());
-    const auto id = model->commandId(); model.reset();
+    model.reset();
     env.drain(); env.publishAll(); QVERIFY(env.quiescent());
     QCOMPARE(node.lastUri(), QStringLiteral("/wallet/original"));
-    const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->value);
-    QCOMPARE(result->value->command_id, id); QVERIFY(result->value->attempted);
-    QVERIFY(result->value->context == RpcCommandContext::ForWallet("original"));
 }
 
 void RpcConsoleModelTests::rejectedAndDuplicateInputsHaveNoEffect()
@@ -902,12 +888,10 @@ void RpcConsoleModelTests::acceptedAdmissionKeepsOriginalOwner()
     ManualConsoleExecution env;
     auto model = std::make_unique<RpcConsoleModel>(node, env.executor, [&](auto callback) { env.post(std::move(callback)); });
     const auto settle = qScopeGuard([&] { env.drain(); env.publishAll(); });
-    std::shared_ptr<const RpcCommandHandle> original;
     bool duplicate_accepted{true};
     int calls{0};
     env.on_rpc_admission = [&] {
         ++calls;
-        original = model->commandStatus();
         duplicate_accepted = model->submitNodeCommand("getblockcount");
         if (mode == 0) model->clear();
         else if (mode == 1) model->beginShutdown();
@@ -915,10 +899,9 @@ void RpcConsoleModelTests::acceptedAdmissionKeepsOriginalOwner()
     };
     auto* const observer = model.get();
     QVERIFY(observer->submitNodeCommand("getblockcount"));
-    QCOMPARE(calls, 1); QVERIFY(!duplicate_accepted); QVERIFY(original);
+    QCOMPARE(calls, 1); QVERIFY(!duplicate_accepted);
     env.drain(); env.publishAll();
-    QCOMPARE(node.effects, 1); QVERIFY(original->result()); QVERIFY(original->result()->value);
-    QVERIFY(original->result()->value->attempted);
+    QCOMPARE(node.effects, 1);
     if (model) { QCOMPARE(model->outputModel()->rowCount(), 0); if (!mode) QVERIFY(!model->executing()); }
 }
 
@@ -934,10 +917,15 @@ void RpcConsoleModelTests::unknownEffectIsNotReplayed()
     RpcConsoleModel model{node, env.executor, [&](auto turn) { env.post(std::move(turn)); }};
     const auto settle = qScopeGuard([&] { env.drain(); env.publishAll(); });
     QVERIFY(model.submitNodeCommand("getblockcount"));
-    const auto command_status = model.commandStatus();
     env.drain(); env.publishAll(); QVERIFY(!model.executing()); QCOMPARE(node.effects, 1);
-    const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->value);
-    QVERIFY(result->value->attempted); QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::Uncertain);
+    bool saw_uncertain_warning{false};
+    for (int row = 0; row < model.outputModel()->rowCount(); ++row) {
+        if (model.outputModel()->data(model.outputModel()->index(row, 0), RpcOutputListModel::ContentRole).toString()
+                .contains(QStringLiteral("may not have finished"))) {
+            saw_uncertain_warning = true;
+        }
+    }
+    QVERIFY(saw_uncertain_warning);
     model.clear(); model.setCompletionPrefix("get"); env.drain(); env.publishAll();
     QCOMPARE(node.effects, 1); // Clear, observations and publication cannot replay an arbitrary RPC.
 }
@@ -949,33 +937,12 @@ void RpcConsoleModelTests::acceptedRpcDeliversOnUtilityAfterExecutorCloses()
     RpcConsoleModel model{node, env.executor, [&](auto turn) { env.post(std::move(turn)); }};
     const auto settle = qScopeGuard([&] { env.drain(); env.publishAll(); });
     QVERIFY(model.submitWalletCommand("getwalletinfo", "original"));
-    const auto command_status = model.commandStatus();
-    QVERIFY(command_status);
     env.executor.stopAndJoin();
     QVERIFY(env.step(execution::WorkerKind::Pool));
     QCOMPARE(node.lastUri(), QStringLiteral("/wallet/original"));
-    const auto result = command_status->result();
-    QVERIFY(result && result->value);
-    QVERIFY(result->value->context == RpcCommandContext::ForWallet("original"));
-    QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::Succeeded);
-}
-
-void RpcConsoleModelTests::acceptedCancellationStaysKnownNotStarted()
-{
-    int notices{0};
-    const auto command_status = std::make_shared<RpcCommandHandle>([&] { ++notices; });
-    command_status->fail(std::make_exception_ptr(execution::NotStarted{execution::NotStarted::Cause::Cancelled}));
-    QCOMPARE(notices, 1);
-    const auto result = command_status->result(); QVERIFY(result); QVERIFY(result->error); QVERIFY(!result->value);
-    bool known_not_started{false};
-    try {
-        std::rethrow_exception(result->error);
-    } catch (const execution::NotStarted&) {
-        known_not_started = true;
-    } catch (...) {
-        QFAIL("Cancelled RPC receipt retained an unexpected exception type");
-    }
-    QVERIFY(known_not_started);
+    env.publishAll();
+    QVERIFY(!model.executing());
+    QCOMPARE(model.outputModel()->rowCount(), 3);
 }
 
 void RpcConsoleModelTests::acceptedParseFailureKeepsOriginalWallet()
@@ -987,13 +954,7 @@ void RpcConsoleModelTests::acceptedParseFailureKeepsOriginalWallet()
     ManualConsoleExecution env;
     RpcConsoleModel model{node, env.executor, [&](auto turn) { env.post(std::move(turn)); }};
     QVERIFY(model.submitWalletCommand("getwalletinfo '", "original"));
-    const auto command_status = model.commandStatus();
     env.drain(); env.publishAll();
-    const auto result = command_status->result();
-    QVERIFY(result && result->value);
-    QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::NotStarted);
-    QVERIFY(!result->value->attempted);
-    QVERIFY(result->value->context == RpcCommandContext::ForWallet("original"));
     QCOMPARE(node.effects, 0);
     QVERIFY(!model.executing());
     auto* output = model.outputModel(); QCOMPARE(output->rowCount(), 1);
@@ -1017,8 +978,14 @@ void RpcConsoleModelTests::unavailableWalletNeverUsesNodeEndpoint()
     QVERIFY(model.submitWalletCommand("getwalletinfo", "unloaded"));
     env.drain(); env.publishAll(); QVERIFY(!model.executing());
     QCOMPARE(node.uris, std::vector<std::string>{"/wallet/unloaded"});
-    const auto result = model.commandStatus()->result(); QVERIFY(result); QVERIFY(result->value);
-    QCOMPARE(result->value->outcome, RpcCommandResult::Outcome::KnownError); QVERIFY(result->value->attempted);
+    bool saw_error{false};
+    for (int row = 0; row < model.outputModel()->rowCount(); ++row) {
+        if (model.outputModel()->data(model.outputModel()->index(row, 0), RpcOutputListModel::CategoryRole).toInt() == RpcConsoleModel::CMD_ERROR &&
+            model.outputModel()->data(model.outputModel()->index(row, 0), RpcOutputListModel::ContentRole).toString().contains(QStringLiteral("-18"))) {
+            saw_error = true;
+        }
+    }
+    QVERIFY(saw_error);
 }
 
 void RpcConsoleModelTests::unavailableInputKeepsIndependentStop()

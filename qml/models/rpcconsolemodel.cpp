@@ -10,17 +10,14 @@
 #include <univalue.h>
 
 #include <algorithm>
-#include <string>
-#include <stdexcept>
-#include <vector>
 #include <atomic>
-#include <mutex>
-#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <QDateTime>
 #include <QPointer>
-#include <QString>
-#include <QStringList>
 
 static constexpr int HISTORY_MAX = 50;
 
@@ -41,16 +38,16 @@ QVariant RpcOutputListModel::data(const QModelIndex& index, int role) const
     if (!index.isValid() || index.row() < 0 || index.row() >= m_rows.size()) return {};
     const Row& r = m_rows.at(index.row());
     switch (role) {
-    case TimestampRole: return r.timestamp;
-    case ContentRole:   return r.contentHtml;
-    case CategoryRole:  return r.category;
-    case ContinuationRole: return r.continuation;
-    case CommandIdRole: return QVariant::fromValue(r.command_id);
-    case GenerationRole: return QVariant::fromValue(r.generation);
+    case TimestampRole:     return r.timestamp;
+    case ContentRole:       return r.contentHtml;
+    case CategoryRole:      return r.category;
+    case ContinuationRole:  return r.continuation;
+    case CommandIdRole:     return QVariant::fromValue(r.command_id);
+    case GenerationRole:    return QVariant::fromValue(r.generation);
     case WalletContextRole: return r.context.target == RpcCommandContext::Target::Wallet;
-    case WalletNameRole: return r.context.wallet_name;
-    case CommandRole: return r.command;
-    case RedactedRole: return r.redacted;
+    case WalletNameRole:    return r.context.wallet_name;
+    case CommandRole:       return r.command;
+    case RedactedRole:      return r.redacted;
     }
     return {};
 }
@@ -58,25 +55,29 @@ QVariant RpcOutputListModel::data(const QModelIndex& index, int role) const
 QHash<int, QByteArray> RpcOutputListModel::roleNames() const
 {
     return {
-        {TimestampRole, "timestamp"},
-        {ContentRole,   "content"},
-        {CategoryRole,  "category"},
-        {ContinuationRole, "continuation"},
-        {CommandIdRole, "commandId"},
-        {GenerationRole, "generation"},
+        {TimestampRole,     "timestamp"},
+        {ContentRole,       "content"},
+        {CategoryRole,      "category"},
+        {ContinuationRole,  "continuation"},
+        {CommandIdRole,     "commandId"},
+        {GenerationRole,    "generation"},
         {WalletContextRole, "walletContext"},
-        {WalletNameRole, "walletName"},
-        {CommandRole, "command"},
-        {RedactedRole, "redacted"},
+        {WalletNameRole,    "walletName"},
+        {CommandRole,       "command"},
+        {RedactedRole,      "redacted"},
     };
 }
 
 namespace {
 QVariantMap EntryFacts(const RpcOutputListModel::Row& r)
 {
-    return {{QStringLiteral("commandId"), QVariant::fromValue(r.command_id)}, {QStringLiteral("command"), r.command},
-        {QStringLiteral("redacted"), r.redacted}, {QStringLiteral("walletContext"), r.context.target == RpcCommandContext::Target::Wallet},
-        {QStringLiteral("walletName"), r.context.wallet_name}};
+    return {
+        {QStringLiteral("commandId"), QVariant::fromValue(r.command_id)},
+        {QStringLiteral("command"), r.command},
+        {QStringLiteral("redacted"), r.redacted},
+        {QStringLiteral("walletContext"), r.context.target == RpcCommandContext::Target::Wallet},
+        {QStringLiteral("walletName"), r.context.wallet_name},
+    };
 }
 } // namespace
 
@@ -100,8 +101,7 @@ void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)
     if (offset < 0 || offset >= rows.size()) return;
     count = std::min(count, int(rows.size()) - offset);
     if (count <= 0) return;
-    // Public callers cannot bypass the chunk/aggregate limits. Capture only a
-    // bounded newest suffix; an oversized rich-text row gets a plain notice.
+
     Batch bounded;
     qsizetype incoming{0};
     for (int i = count - 1; i >= std::max(0, count - kMaxRows); --i) {
@@ -110,19 +110,18 @@ void RpcOutputListModel::appendRows(const Batch& rows, int offset, int count)
         row.timestamp = row.timestamp.left(32);
         row.context.wallet_name = row.context.wallet_name.left(1024);
         if (incoming + row.contentHtml.size() > kMaxCharacters) break;
-        incoming += row.contentHtml.size(); bounded.append(std::move(row));
+        incoming += row.contentHtml.size();
+        bounded.append(std::move(row));
     }
     std::reverse(bounded.begin(), bounded.end());
     count = bounded.size();
     if (!count) return;
-    // A cut oversized block keeps its newest rows; stamp the first kept one.
     if (bounded.front().timestamp.isEmpty()) bounded.front().timestamp = rows[offset].timestamp.left(32);
+
     int remove{0};
     while (remove < m_rows.size() && (m_rows.size() - remove + count > kMaxRows || m_characters + incoming > kMaxCharacters)) {
         m_characters -= m_rows[remove++].contentHtml.size();
     }
-    // Drop whole entries: never leave the tail of a reply without its start.
-    // A stamped row starts an entry, as does a different command.
     const auto starts_entry = [&](int row) {
         return !m_rows[row].timestamp.isEmpty() || m_rows[row].command_id != m_rows[row - 1].command_id;
     };
@@ -183,7 +182,10 @@ std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::releaseRows
     if (notify) beginResetModel();
     auto rows = std::make_shared<const Batch>(std::exchange(m_rows, {}));
     m_characters = 0;
-    if (notify) { endResetModel(); Q_EMIT countChanged(); }
+    if (notify) {
+        endResetModel();
+        Q_EMIT countChanged();
+    }
     return rows;
 }
 
@@ -193,9 +195,8 @@ std::shared_ptr<const RpcOutputListModel::Batch> RpcOutputListModel::releaseRows
 
 namespace {
 
-// HTML-escape `text` and convert whitespace for monospace RichText rendering:
-// newlines become <br>, leading-indent runs of spaces become &nbsp; runs so
-// indentation is preserved.
+using Rows = RpcOutputListModel::Batch;
+
 QString EscapeAndConvertWhitespace(const QString& text)
 {
     const QString escaped = text.toHtmlEscaped();
@@ -229,8 +230,6 @@ void AppendValue(QString& out, const UniValue& value, const QString& key_color_h
     };
     std::vector<Frame> stack{{&value}};
     while (!stack.empty()) {
-        // Deeply nested JSON can expand quadratically through indentation.
-        // Bound the rendered form as well as the original UTF-8 response.
         if (out.size() > 2 * 1024 * 1024) {
             out = QObject::tr("[Output truncated while formatting. Use bitcoin-cli for the full result.]");
             return;
@@ -286,22 +285,16 @@ void AppendValue(QString& out, const UniValue& value, const QString& key_color_h
             break;
         case UniValue::VOBJ:
         case UniValue::VARR:
-            break; // Containers are handled above.
+            break;
         }
         stack.pop_back();
     }
 }
 
-// Format an RPC reply body into HTML suitable for RichText rendering.
-// Walks the UniValue tree directly so keys are identified structurally —
-// a string value containing `": "` (e.g. `"note": "see section:"`) is never
-// mistaken for a key. Non-JSON replies (help text, scalar strings,
-// truncation notices) fall through to the plain-escape path.
 QString FormatJsonReply(const std::string& raw, const QString& key_color_hex)
 {
     UniValue v;
-    if (!v.read(raw) ||
-        (v.getType() != UniValue::VOBJ && v.getType() != UniValue::VARR)) {
+    if (!v.read(raw) || (v.getType() != UniValue::VOBJ && v.getType() != UniValue::VARR)) {
         return EscapeAndConvertWhitespace(QString::fromStdString(raw));
     }
     QString out;
@@ -309,21 +302,21 @@ QString FormatJsonReply(const std::string& raw, const QString& key_color_hex)
     return out;
 }
 
-} // anonymous namespace
-
-// All queued GUI notices are weak shared state notifications. A reply is split on
-// the worker, before any Qt model insertion or rich text layout on the GUI.
-namespace {
-using Rows = RpcOutputListModel::Batch;
-std::shared_ptr<const Rows> SplitRows(const QString& time, int category, const QString& html, quint64 command_id = 0, quint64 generation = 0, const RpcCommandContext& context = {})
+std::shared_ptr<Rows> SplitRows(const QString& time, int category, const QString& html,
+                                quint64 command_id = 0, quint64 generation = 0,
+                                const RpcCommandContext& context = {})
 {
     auto rows = std::make_shared<Rows>();
     QString piece, span;
     int visible{0};
     bool continuation{false};
     const auto flush = [&](bool continued) {
-        rows->append({rows->empty() ? time : QString{}, piece + (span.isEmpty() ? QString{} : QStringLiteral("</span>")), category, continuation, command_id, generation, context});
-        piece = span; visible = 0; continuation = continued;
+        rows->append({rows->empty() ? time : QString{},
+                      piece + (span.isEmpty() ? QString{} : QStringLiteral("</span>")),
+                      category, continuation, command_id, generation, context});
+        piece = span;
+        visible = 0;
+        continuation = continued;
     };
     for (qsizetype i = 0; i < html.size();) {
         if (html.mid(i, 4) == QLatin1String("<br>")) { flush(false); i += 4; continue; }
@@ -335,19 +328,23 @@ std::shared_ptr<const Rows> SplitRows(const QString& time, int category, const Q
                 const auto tag = html.mid(i, end - i + 1);
                 if (tag.startsWith(QLatin1String("<span"))) span = tag;
                 else if (tag == QLatin1String("</span>")) span.clear();
-                piece += tag; i = end + 1; continue;
+                piece += tag;
+                i = end + 1;
+                continue;
             }
         }
         if (html[i] == QLatin1Char('&')) {
             const auto end = html.indexOf(QLatin1Char(';'), i);
             if (end >= i && end - i < 16) { piece += html.mid(i, end - i + 1); i = end + 1; ++visible; continue; }
         }
-        piece += html[i++]; ++visible;
+        piece += html[i++];
+        ++visible;
         if (i < html.size() && html[i - 1].isHighSurrogate() && html[i].isLowSurrogate()) { piece += html[i++]; ++visible; }
     }
     if (!piece.isEmpty() || rows->isEmpty()) flush(false);
     return rows;
 }
+
 QString BoundedText(const std::string& text)
 {
     constexpr size_t limit{50'000};
@@ -357,85 +354,44 @@ QString BoundedText(const std::string& text)
     if (count < text.size()) result += QObject::tr("\n[Output truncated. Use bitcoin-cli for the full result.]");
     return result;
 }
-}
 
-struct RpcConsoleDrainState {
-    std::atomic_bool disposed{false};
-    std::function<void()> notify;
-
-    void finish()
-    {
-        disposed = true;
-        try { notify(); } catch (...) {}
-    }
-};
-struct RpcConsoleState {
-    struct Queues {
-        explicit Queues(execution::Executor& executor)
-            : rpc(executor.makeQueue(execution::WorkerKind::Pool)),
-              priority(executor.makeQueue(execution::WorkerKind::Priority)) {}
-        execution::WorkerQueue rpc, priority;
-    };
-
-    explicit RpcConsoleState(std::shared_ptr<RpcConsoleDrainState> value, std::shared_ptr<Queues> worker_queues)
-        : drain(std::move(value)), queues(std::move(worker_queues)) {}
-    struct Event {
-        std::shared_ptr<const Rows> rows;
-        QString history;
-        std::shared_ptr<const QStringList> commands;
-        quint64 command_id{0}, generation{0};
-        RpcCommandContext context{};
-    };
-    std::mutex mutex;
-    std::deque<Event> events;
-    std::shared_ptr<RpcConsoleDrainState> drain;
-    const std::shared_ptr<Queues> queues;
-    bool closed{false};
-    std::function<void()> notify;
-    void publish(Event event) {
-        {
-            std::lock_guard lock{mutex};
-            if (!closed) events.push_back(std::move(event));
-        }
-        notify();
-    }
-};
-
-namespace {
-template <typename Work, typename Done>
-execution::SubmitResult SubmitConsole(const std::shared_ptr<RpcConsoleState>& shared_state,
-                                      Work work, Done done, std::function<void(std::exception_ptr)> failed,
-                                      execution::WorkerKind queue_kind = execution::WorkerKind::Pool)
+void AppendSplit(Rows& out, const QString& time, int category, const QString& text,
+                 const QString& key_color, quint64 command_id, quint64 generation,
+                 const RpcCommandContext& context, const QString& rerun = {}, bool redacted = false)
 {
-    using execution::WorkerKind;
-    const auto queues = shared_state->queues;
-    auto& worker = queue_kind == WorkerKind::Priority ? queues->priority : queues->rpc;
-    auto work_fn = std::make_shared<Work>(std::move(work));
-    auto done_fn = std::make_shared<Done>(std::move(done));
-    const bool accepted = worker.post([work_fn = std::move(work_fn), done_fn = std::move(done_fn), failed = std::move(failed)]() mutable {
-        try {
-            auto result = (*work_fn)();
-            work_fn.reset();
-            (*done_fn)(std::move(result));
-        } catch (...) {
-            work_fn.reset();
-            if (failed) failed(std::current_exception());
+    const auto html = category == RpcConsoleModel::CMD_REPLY
+        ? FormatJsonReply(text.toStdString(), key_color)
+        : EscapeAndConvertWhitespace(text);
+    auto rows = SplitRows(time, category, html, command_id, generation, context);
+    for (auto& row : *rows) {
+        if (!rerun.isEmpty() || redacted) {
+            row.command = rerun;
+            row.redacted = redacted;
         }
-    });
-    return execution::SubmitResult{accepted ? execution::Rejection::None : execution::Rejection::Transport};
+        out.append(std::move(row));
+    }
 }
+
 } // namespace
 
-RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor, guithread::Post post, QObject* parent)
-    : QObject(parent), m_node(node), m_drain_state(std::make_shared<RpcConsoleDrainState>())
+// ---------------------------------------------------------------------------
+// RpcConsoleModel
+// ---------------------------------------------------------------------------
+
+RpcConsoleModel::RpcConsoleModel(interfaces::Node& node, execution::Executor& executor,
+                                 guithread::Post post, QObject* parent)
+    : QObject(parent),
+      m_node(node),
+      m_rpc_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Pool))),
+      m_priority_queue(std::make_shared<execution::WorkerQueue>(executor.makeQueue(execution::WorkerKind::Priority))),
+      m_post(guithread::ReliablePost(std::move(post))),
+      m_command_task(std::make_unique<execution::AsyncTask>(
+          m_rpc_queue,
+          [this] { if (!m_stopping) Q_EMIT executingChanged(); },
+          m_post)),
+      m_stop_task(std::make_unique<execution::AsyncTask>(m_priority_queue, nullptr, m_post)),
+      m_metadata_task(std::make_unique<execution::AsyncTask>(m_rpc_queue, nullptr, m_post))
 {
-    auto queues = std::make_shared<RpcConsoleState::Queues>(executor);
-    m_shared = std::make_shared<RpcConsoleState>(m_drain_state, std::move(queues));
-    const QPointer<RpcConsoleModel> observer{this};
-    m_drain_state->notify = [observer, post = guithread::ReliablePost(std::move(post))] {
-        post([observer] { if (observer) observer->onResultReady(); });
-    };
-    m_shared->notify = m_drain_state->notify;
 }
 
 RpcConsoleModel::~RpcConsoleModel()
@@ -445,9 +401,8 @@ RpcConsoleModel::~RpcConsoleModel()
 
 void RpcConsoleModel::cleanupOutput(std::shared_ptr<const void> value)
 {
-    if (!value || !m_shared) return;
-    auto rpc = std::shared_ptr<execution::WorkerQueue>{m_shared->queues, &m_shared->queues->rpc};
-    execution::DropOffGui(rpc, std::move(value));
+    if (!value || !m_rpc_queue) return;
+    execution::DropOffGui(m_rpc_queue, std::move(value));
 }
 
 bool RpcConsoleModel::submitNodeCommand(const QString& command)
@@ -464,14 +419,13 @@ bool RpcConsoleModel::submitInput(const QString& command, bool wallet_context,
                                   const QString& wallet_name, bool target_available)
 {
     if (m_stopping) return false;
-    // Widgets handles this independent lifecycle intent before wallet routing.
+    // Handle `stop` independently before wallet routing.
     if (command.size() <= 64 && command.trimmed() == QLatin1String("stop")) return submitNodeCommand(command);
     if (!target_available) {
         m_completion_error = tr("The selected wallet is not ready for RPC commands.");
-        Q_EMIT completionChanged(); return false;
+        Q_EMIT completionChanged();
+        return false;
     }
-    // #1131: a recalled wallet command that last ran in another wallet is
-    // refused once, naming both, so it never silently moves to a new target.
     const auto target = wallet_context ? RpcCommandContext::ForWallet(wallet_name) : RpcCommandContext::ForNode();
     if (const auto recalled = std::exchange(m_recalled, std::nullopt);
         recalled && recalled->text == command && recalled->context.target == RpcCommandContext::Target::Wallet && recalled->context != target) {
@@ -479,8 +433,10 @@ bool RpcConsoleModel::submitInput(const QString& command, bool wallet_context,
             if (context.target == RpcCommandContext::Target::Node) return tr("the node, with no wallet");
             return context.wallet_name.isEmpty() ? tr("the default wallet") : tr("wallet \"%1\"").arg(context.wallet_name.left(64));
         };
-        m_completion_error = tr("This command last ran in %1; the console now targets %2. Press Enter again to run it there.").arg(name(recalled->context), name(target));
-        Q_EMIT completionChanged(); return false;
+        m_completion_error = tr("This command last ran in %1; the console now targets %2. Press Enter again to run it there.")
+                                 .arg(name(recalled->context), name(target));
+        Q_EMIT completionChanged();
+        return false;
     }
     return wallet_context ? submitWalletCommand(command, wallet_name) : submitNodeCommand(command);
 }
@@ -488,61 +444,52 @@ bool RpcConsoleModel::submitInput(const QString& command, bool wallet_context,
 bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcCommandContext& context)
 {
     if (m_stopping || command.isEmpty() || (command.size() <= 64 && command.trimmed().isEmpty())) return false;
-    if (command.size() > kMaxInputCharacters || context.wallet_name.size() > 1024 ||
-        m_next_command_id == std::numeric_limits<quint64>::max()) {
+    if (command.size() > kMaxInputCharacters || context.wallet_name.size() > 1024) {
         m_completion_error = tr("The command exceeds the console input limit.");
-        Q_EMIT completionChanged(); return false;
+        Q_EMIT completionChanged();
+        return false;
     }
-    // Only bounded recognition of the independent stop intent occurs on GUI.
+
     const bool stop = command.size() <= 64 && command.trimmed() == QLatin1String("stop");
-    if ((stop && m_stop_pending) || (!stop && m_executing)) return false;
-    const auto shared_state = m_shared;
-    if (!shared_state) return false;
+    execution::AsyncTask* task = stop ? m_stop_task.get() : m_command_task.get();
+    if (!task || task->busy()) return false;
+
     const auto key_color = m_key_color.name();
-    const auto node = &m_node;
     const bool context_changed = !m_last_command_context || *m_last_command_context != context;
     const auto command_id = ++m_next_command_id;
     const auto generation = m_output_generation;
-    const auto handle = std::make_shared<RpcCommandHandle>([weak = std::weak_ptr<RpcConsoleState>{shared_state}] { if (const auto owner = weak.lock()) owner->notify(); });
     const QPointer<RpcConsoleModel> observer{this};
-    const auto previous_command = m_command;
-    const auto previous_id = m_command_id, previous_generation = m_command_generation;
+
+    const auto previous_id = m_command_id;
     const auto previous_context = m_command_context;
-    const auto previous_finished = m_command_finished;
-    // Busy incoming is set before an injected start can reenter the model.
-    // The effect and its exact-once outcome remain in the accepted packet.
-    if (stop) { m_stop_pending = true; m_stop_command = handle; }
-    else { m_command = handle; m_command_id = command_id; m_command_generation = generation; m_command_context = context; m_executing = true; m_command_finished = false; }
-    const auto submitted = SubmitConsole(shared_state,
-        [shared_state, node, command, context, key_color, stop, context_changed, command_id, generation] {
-            RpcCommandResult result_fact{command_id, generation, context};
+    if (!stop) {
+        m_command_id = command_id;
+        m_command_context = context;
+    }
+
+    const bool started = task->tryRun(
+        [observer, post = m_post, node = &m_node, command, context, key_color, stop,
+         context_changed, command_id, generation]() -> std::shared_ptr<const Rows> {
             const auto time = QDateTime::currentDateTime().toString("hh:mm:ss");
-            const auto publish = [&](int category, const QString& text, QString history = {}, const QString& rerun = {}, bool redacted = false) {
-                const auto html = category == CMD_REPLY ? FormatJsonReply(text.toStdString(), key_color) : EscapeAndConvertWhitespace(text);
-                auto rows = SplitRows(time, category, html, command_id, generation, context);
-                if (!rerun.isEmpty() || redacted) {
-                    auto marked = std::make_shared<RpcOutputListModel::Batch>(*rows);
-                    for (auto& row : *marked) { row.command = rerun; row.redacted = redacted; }
-                    rows = std::move(marked);
-                }
-                shared_state->publish({std::move(rows), std::move(history), {}, command_id, generation, context});
-            };
+            auto reply_rows = std::make_shared<Rows>();
             const auto trimmed = command.trimmed();
             const auto executable = trimmed.toStdString() + "\n";
+
+            bool attempted{false};
             try {
                 const auto prepared = RpcCommandExecutor::Prepare(executable);
                 if (!prepared) {
-                    publish(CMD_ERROR, tr("Parse error: unbalanced ' or \""));
-                    return result_fact;
+                    AppendSplit(*reply_rows, time, CMD_ERROR, tr("Parse error: unbalanced ' or \""),
+                                key_color, command_id, generation, context);
+                    return reply_rows;
                 }
-                // Redaction and all request formatting happen before the effect,
-                // on the worker. History retains a bounded, explicitly clipped
-                // representation while the original RPC request stays intact.
+
                 auto history = QString::fromStdString(prepared->filtered()).trimmed();
-                // Only an echo identical to the request can be run again.
                 const bool redacted{history != trimmed};
                 if (history.size() > 4096) history = history.left(4096) + QStringLiteral(" ") + tr("[history truncated]");
                 const QString rerun{!redacted && history.size() <= 4096 ? history : QString{}};
+
+                auto echo = std::make_shared<Rows>();
                 if (!stop && context_changed) {
                     QString description;
                     if (context.target == RpcCommandContext::Target::Node) {
@@ -552,85 +499,137 @@ bool RpcConsoleModel::submitCommandForContext(const QString& command, const RpcC
                     } else {
                         description = tr("Executing command using \"%1\" wallet").arg(context.wallet_name.left(1024));
                     }
-                    publish(CMD_REQUEST, description);
+                    AppendSplit(*echo, time, CMD_REQUEST, description, key_color, command_id, generation, context);
                 }
-                publish(CMD_REQUEST, history, stop ? QString{} : history, stop ? QString{} : rerun, redacted);
+                AppendSplit(*echo, time, CMD_REQUEST, history, key_color, command_id, generation, context,
+                            stop ? QString{} : rerun, redacted);
+
+                // Echo the submitted request on GUI immediately so slow RPCs show progress.
+                post([observer, rows = std::shared_ptr<const Rows>{std::move(echo)},
+                      hist = stop ? QString{} : std::move(history), command_id, generation, context]() mutable {
+                    if (observer) observer->applyOutput(std::move(rows), std::move(hist), command_id, generation, context);
+                });
+
                 if (trimmed.compare(QLatin1String("help-console"), Qt::CaseInsensitive) == 0) {
-                    publish(CMD_REPLY, tr("\n"
-                                      "This console accepts RPC commands using the standard syntax.\n"
-                                      "   example:    getblockhash 0\n\n"
-                                      "This console can also accept RPC commands using the parenthesized syntax.\n"
-                                      "   example:    getblockhash(0)\n\n"
-                                      "Commands may be nested when specified with the parenthesized syntax.\n"
-                                      "   example:    getblock(getblockhash(0) 1)\n\n"
-                                      "A space or a comma can be used to delimit arguments for either syntax.\n"
-                                      "   example:    getblockhash 0\n"
-                                      "               getblockhash,0\n\n"
-                                      "Named results can be queried with a non-quoted key string in brackets.\n"
-                                      "   example:    getblock(getblockhash(0) 1)[tx]\n\n"
-                                      "Results without keys can be queried with an integer in brackets.\n"
-                                      "   example:    getblock(getblockhash(0),1)[tx][0]\n\n"));
-                    result_fact.outcome = RpcCommandResult::Outcome::Succeeded;
-                    return result_fact;
+                    AppendSplit(*reply_rows, time, CMD_REPLY, tr("\n"
+                        "This console accepts RPC commands using the standard syntax.\n"
+                        "   example:    getblockhash 0\n\n"
+                        "This console can also accept RPC commands using the parenthesized syntax.\n"
+                        "   example:    getblockhash(0)\n\n"
+                        "Commands may be nested when specified with the parenthesized syntax.\n"
+                        "   example:    getblock(getblockhash(0) 1)\n\n"
+                        "A space or a comma can be used to delimit arguments for either syntax.\n"
+                        "   example:    getblockhash 0\n"
+                        "               getblockhash,0\n\n"
+                        "Named results can be queried with a non-quoted key string in brackets.\n"
+                        "   example:    getblock(getblockhash(0) 1)[tx]\n\n"
+                        "Results without keys can be queried with an integer in brackets.\n"
+                        "   example:    getblock(getblockhash(0),1)[tx][0]\n\n"),
+                        key_color, command_id, generation, context);
+                    return reply_rows;
                 }
-                const auto result = RpcCommandExecutor::Execute(*node, *prepared, context, result_fact.attempted);
-                result_fact.outcome = RpcCommandResult::Outcome::Succeeded;
-                publish(CMD_REPLY, BoundedText(result));
+
+                const auto result = RpcCommandExecutor::Execute(*node, *prepared, context, attempted);
+                AppendSplit(*reply_rows, time, CMD_REPLY, BoundedText(result), key_color, command_id, generation, context);
             } catch (UniValue& error) {
-                result_fact.outcome = RpcCommandResult::Outcome::KnownError;
-                try { publish(CMD_ERROR, BoundedText(error.find_value("message").get_str()) + QStringLiteral(" ") + tr("(code %1)").arg(error.find_value("code").getInt<int>())); }
-                catch (const std::exception&) { publish(CMD_ERROR, BoundedText(error.write())); }
+                QString message;
+                try {
+                    message = BoundedText(error.find_value("message").get_str()) + QStringLiteral(" ")
+                              + tr("(code %1)").arg(error.find_value("code").getInt<int>());
+                } catch (const std::exception&) {
+                    message = BoundedText(error.write());
+                }
+                AppendSplit(*reply_rows, time, CMD_ERROR, message, key_color, command_id, generation, context);
             } catch (const std::exception& error) {
-                result_fact.outcome = result_fact.attempted ? RpcCommandResult::Outcome::Uncertain : RpcCommandResult::Outcome::NotStarted;
-                publish(CMD_ERROR, tr("Error: %1").arg(BoundedText(error.what())));
-                if (result_fact.attempted) publish(CMD_ERROR, tr("The command may not have finished. Check its effects before running it again."));
+                AppendSplit(*reply_rows, time, CMD_ERROR, tr("Error: %1").arg(BoundedText(error.what())),
+                            key_color, command_id, generation, context);
+                if (attempted) {
+                    AppendSplit(*reply_rows, time, CMD_ERROR,
+                                tr("The command may not have finished. Check its effects before running it again."),
+                                key_color, command_id, generation, context);
+                }
             }
-            return result_fact;
-        }, [handle](RpcCommandResult result) mutable { handle->succeed(std::move(result)); },
-        [handle](std::exception_ptr error) { handle->fail(std::move(error)); },
-        stop ? execution::WorkerKind::Priority : execution::WorkerKind::Pool);
-    if (!observer || m_stopping) return bool(submitted);
-    if (!submitted) {
-        if (stop) { m_stop_pending = false; m_stop_command.reset(); }
-        else {
-            m_executing = false; m_command = previous_command;
-            m_command_id = previous_id; m_command_generation = previous_generation; m_command_finished = previous_finished;
+            return reply_rows;
+        },
+        [this, command_id, generation, context](std::shared_ptr<const Rows> rows) {
+            applyOutput(std::move(rows), {}, command_id, generation, context);
+        },
+        [this, command_id, generation, context](std::exception_ptr error) {
+            bool not_started{false};
+            try { std::rethrow_exception(error); }
+            catch (const execution::NotStarted&) { not_started = true; }
+            catch (...) {}
+            const auto message = not_started
+                ? tr("The command did not start.")
+                : tr("The command may not have finished. Check its effects before running it again.");
+            applyOutput(SplitRows({}, CMD_ERROR, message, command_id, generation, context),
+                        {}, command_id, generation, context);
+        });
+
+    if (!observer || m_stopping) return started;
+    if (!started) {
+        if (!stop) {
+            m_command_id = previous_id;
             m_command_context = previous_context;
         }
         m_completion_error = tr("The command could not start. Try again.");
-        Q_EMIT completionChanged(); return false;
+        Q_EMIT completionChanged();
+        return false;
     }
-    if (!stop) {
-        if (generation == m_output_generation) m_last_command_context = context;
-        Q_EMIT executingChanged();
-        if (!observer || m_stopping) return true;
+    if (!stop && generation == m_output_generation) m_last_command_context = context;
+    if (!m_completion_error.isEmpty()) {
+        m_completion_error.clear();
+        Q_EMIT completionChanged();
     }
-    if (!m_completion_error.isEmpty()) { m_completion_error.clear(); Q_EMIT completionChanged(); }
     return true;
+}
+
+void RpcConsoleModel::applyOutput(std::shared_ptr<const RpcOutputListModel::Batch> rows, QString history,
+                                  quint64 command_id, quint64 generation, const RpcCommandContext& context)
+{
+    if (m_stopping) {
+        cleanupOutput(std::move(rows));
+        return;
+    }
+    if (!history.isEmpty()) {
+        if (m_history.isEmpty() || m_history.last() != history || m_history_contexts.last() != context) {
+            if (generation != m_output_generation && m_history_idx >= 0) ++m_history_idx;
+            m_history.append(std::move(history));
+            m_history_contexts.append(context);
+        }
+        if (m_history.size() > HISTORY_MAX) {
+            m_history.removeFirst();
+            m_history_contexts.removeFirst();
+        }
+        m_history_idx = std::min(m_history_idx, int(m_history.size()) - 1);
+        if (generation == m_output_generation) {
+            m_history_idx = -1;
+            m_pending_text.clear();
+        }
+    }
+    if (rows && !rows->isEmpty()) {
+        if (!command_id || generation == m_output_generation) {
+            m_output_model.appendRows(*rows, 0, rows->size());
+        }
+        cleanupOutput(std::move(rows));
+    }
 }
 
 QString RpcConsoleModel::browseHistory(int direction, const QString& currentText)
 {
-    if (m_stopping || m_history.isEmpty() || (direction != 1 && direction != -1)) return currentText.left(kMaxInputCharacters);
-
-    // Save the text being composed the first time we enter history browsing.
-    if (m_history_idx == -1) {
-        m_pending_text = currentText.left(kMaxInputCharacters);
+    if (m_stopping || m_history.isEmpty() || (direction != 1 && direction != -1)) {
+        return currentText.left(kMaxInputCharacters);
     }
+    if (m_history_idx == -1) m_pending_text = currentText.left(kMaxInputCharacters);
 
     int newIdx = m_history_idx + direction;
-    // Clamp: oldest entry is index 0 (size-1 from back), newest is -1.
     if (newIdx < 0) {
-        // Past the newest end — restore pending text.
         m_history_idx = -1;
         m_recalled.reset();
         return m_pending_text;
     }
-    if (newIdx >= m_history.size()) {
-        newIdx = m_history.size() - 1;
-    }
+    if (newIdx >= m_history.size()) newIdx = m_history.size() - 1;
     m_history_idx = newIdx;
-    // history is stored oldest-first; m_history_idx 0 = most recent, size-1 = oldest.
     const auto index = m_history.size() - 1 - m_history_idx;
     m_recalled = Recalled{m_history.at(index), m_history_contexts.at(index)};
     return m_history.at(index);
@@ -646,24 +645,19 @@ void RpcConsoleModel::resetHistoryNavigation()
 void RpcConsoleModel::clear()
 {
     if (m_stopping) return;
-    if (m_output_generation == std::numeric_limits<quint64>::max()) { close(); return; }
     ++m_output_generation;
-    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending));
-    m_pending_rows.clear();
-    if (m_last_command_context && m_last_command_context->target == RpcCommandContext::Target::Wallet) m_last_command_context.reset();
-    resetHistoryNavigation(); // Clear retains only the redacted recall inventory.
+    if (m_last_command_context && m_last_command_context->target == RpcCommandContext::Target::Wallet) {
+        m_last_command_context.reset();
+    }
+    resetHistoryNavigation();
     const QPointer<RpcConsoleModel> observer{this};
-    const auto shared_state = m_shared;
+    const auto rpc_queue = m_rpc_queue;
     auto rows = m_output_model.releaseRows();
     if (!observer || m_stopping) {
-        if (rows && shared_state) {
-            auto rpc = std::shared_ptr<execution::WorkerQueue>{shared_state->queues, &shared_state->queues->rpc};
-            execution::DropOffGui(rpc, std::move(rows));
-        }
+        execution::DropOffGui(rpc_queue, std::move(rows));
         return;
     }
     cleanupOutput(std::move(rows));
-    if (observer && !m_stopping && m_command_finished) setExecuting(false);
 }
 
 void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
@@ -673,8 +667,6 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
     m_completion_prefix = bounded;
     m_completion_suggestions.clear();
     m_completion_error.clear();
-    // RPC command identifiers are bounded metadata. A longer draft is an
-    // argument expression and cannot match a command-name completion.
     if (!bounded.isEmpty() && bounded.size() <= 256) {
         for (const auto& command : m_available_commands) {
             if (command.startsWith(bounded, Qt::CaseInsensitive)) m_completion_suggestions.append(command);
@@ -686,123 +678,52 @@ void RpcConsoleModel::setCompletionPrefix(const QString& prefix)
 
 void RpcConsoleModel::onNodeInitialized()
 {
-    if (m_stopping || m_metadata_pending || !m_shared) return;
-    m_metadata_pending = true;
+    if (m_stopping || !m_metadata_task || m_metadata_task->busy()) return;
     const QPointer<RpcConsoleModel> observer{this};
-    const auto shared_state = m_shared;
-    const auto submitted = SubmitConsole(shared_state, [node = &m_node] {
-        auto list = std::make_shared<QStringList>();
-        for (const auto& command : node->listRpcCommands()) {
-            if (list->size() >= 10000 || command.size() > 256) throw std::runtime_error("RPC command metadata exceeds the console limit");
-            const auto name = QString::fromStdString(command);
-            list->append(name); list->append(QStringLiteral("help ") + name);
-        }
-        list->append(QStringLiteral("help-console"));
-        list->sort(Qt::CaseInsensitive); list->removeDuplicates();
-        return std::shared_ptr<const QStringList>{std::move(list)};
-    }, [shared_state](std::shared_ptr<const QStringList> commands) {
-        shared_state->publish({{}, {}, std::move(commands), 0, 0});
-    }, [shared_state](std::exception_ptr error) {
-        auto message = QObject::tr("RPC command discovery failed.");
-        try { std::rethrow_exception(error); } catch (const std::exception& cause) { message += QLatin1Char(' ') + BoundedText(cause.what()); } catch (...) {}
-        shared_state->publish({SplitRows({}, CMD_ERROR, EscapeAndConvertWhitespace(message)), {}, std::make_shared<const QStringList>(), 0, 0});
-    });
+    const bool started = m_metadata_task->tryRun(
+        [node = &m_node]() -> QStringList {
+            QStringList list;
+            for (const auto& command : node->listRpcCommands()) {
+                if (list.size() >= 10000 || command.size() > 256) {
+                    throw std::runtime_error("RPC command metadata exceeds the console limit");
+                }
+                const auto name = QString::fromStdString(command);
+                list.append(name);
+                list.append(QStringLiteral("help ") + name);
+            }
+            list.append(QStringLiteral("help-console"));
+            list.sort(Qt::CaseInsensitive);
+            list.removeDuplicates();
+            return list;
+        },
+        [this](QStringList commands) {
+            if (m_stopping || commands.isEmpty()) return;
+            m_available_commands = std::move(commands);
+            const auto prefix = std::exchange(m_completion_prefix, {});
+            setCompletionPrefix(prefix);
+        },
+        [this](std::exception_ptr error) {
+            if (m_stopping) return;
+            auto message = tr("RPC command discovery failed.");
+            try { std::rethrow_exception(error); }
+            catch (const std::exception& cause) { message += QLatin1Char(' ') + BoundedText(cause.what()); }
+            catch (...) {}
+            applyOutput(SplitRows({}, CMD_ERROR, EscapeAndConvertWhitespace(message)), {}, 0, 0, {});
+        });
     if (!observer || m_stopping) return;
-    if (!submitted) { m_metadata_pending = false; m_completion_error = tr("The list of console commands could not be loaded."); Q_EMIT completionChanged(); }
-}
-
-void RpcConsoleModel::onResultReady()
-{
-    if (!m_shared) { finishDrain(); return; }
-    std::deque<RpcConsoleState::Event> events;
-    { std::lock_guard lock{m_shared->mutex}; events.swap(m_shared->events); }
-    bool commands_changed{false};
-    for (auto& event : events) {
-        if (m_stopping) { cleanupOutput(std::move(event.rows)); cleanupOutput(std::move(event.commands)); continue; }
-        if (!event.history.isEmpty()) {
-            if (m_history.isEmpty() || m_history.last() != event.history || m_history_contexts.last() != event.context) {
-                if (event.generation != m_output_generation && m_history_idx >= 0) ++m_history_idx;
-                m_history.append(std::move(event.history));
-                m_history_contexts.append(event.context);
-            }
-            if (m_history.size() > HISTORY_MAX) { m_history.removeFirst(); m_history_contexts.removeFirst(); }
-            m_history_idx = std::min(m_history_idx, int(m_history.size()) - 1);
-            if (event.generation == m_output_generation) { m_history_idx = -1; m_pending_text.clear(); }
-        }
-        if (event.commands) {
-            m_metadata_pending = false;
-            if (!event.commands->isEmpty()) {
-                m_available_commands = *event.commands;
-                commands_changed = true;
-            }
-        }
-        if (event.rows) {
-            if (!event.command_id || event.generation == m_output_generation) m_pending_rows.push_back(std::move(event.rows));
-            else cleanupOutput(std::move(event.rows));
-        }
+    if (!started) {
+        m_completion_error = tr("The list of console commands could not be loaded.");
+        Q_EMIT completionChanged();
     }
-    if (m_stop_command && m_stop_command->result()) { m_stop_pending = false; m_stop_command.reset(); }
-    if (m_command && !m_command_finished) {
-        if (const auto result = m_command->result()) {
-            m_command_finished = true;
-            if (result->error) {
-                RpcCommandResult::Outcome outcome{RpcCommandResult::Outcome::Uncertain};
-                try { std::rethrow_exception(result->error); }
-                catch (const execution::NotStarted&) { outcome = RpcCommandResult::Outcome::NotStarted; }
-                catch (...) {}
-                const auto message = outcome == RpcCommandResult::Outcome::NotStarted
-                    ? tr("The command did not start.") : tr("The command may not have finished. Check its effects before running it again.");
-                if (m_output_generation == m_command_generation) m_pending_rows.push_back(SplitRows({}, CMD_ERROR, message, m_command_id, m_output_generation, m_command_context));
-            }
-        }
-    }
-    // Transfer every large event to a cleanup anchor/member before emitting
-    // a Qt signal which can close or destroy the observing view.
-    const QPointer<RpcConsoleModel> observer{this};
-    if (commands_changed) {
-        const auto prefix = m_completion_prefix; m_completion_prefix.clear(); setCompletionPrefix(prefix);
-        if (!observer || m_stopping) return;
-    }
-    if (!m_stopping) appendPendingRows();
-    if (observer) finishDrain();
-}
-
-void RpcConsoleModel::appendPendingRows()
-{
-    if (m_stopping) return;
-    Rows staged;
-    while (!m_pending_rows.empty()) {
-        auto rows = std::move(m_pending_rows.front());
-        m_pending_rows.pop_front();
-        if (rows) {
-            for (const auto& entry : *rows) staged.append(entry);
-            cleanupOutput(std::move(rows));
-        }
-    }
-    const QPointer<RpcConsoleModel> observer{this};
-    if (!staged.isEmpty()) m_output_model.appendRows(staged, 0, staged.size());
-    if (!observer || m_stopping) return;
-    if (m_command_finished) setExecuting(false);
-}
-
-void RpcConsoleModel::setExecuting(bool executing)
-{
-    if (m_executing != executing) { m_executing = executing; Q_EMIT executingChanged(); }
 }
 
 void RpcConsoleModel::close()
 {
     if (std::exchange(m_stopping, true)) return;
-    std::deque<RpcConsoleState::Event> events;
-    if (m_shared) {
-        std::lock_guard lock{m_shared->mutex};
-        m_shared->closed = true;
-        events.swap(m_shared->events);
-    }
-    for (auto& pending : m_pending_rows) cleanupOutput(std::move(pending));
-    m_pending_rows.clear();
+    if (m_command_task) m_command_task->close();
+    if (m_stop_task) m_stop_task->close();
+    if (m_metadata_task) m_metadata_task->close();
     cleanupOutput(m_output_model.releaseRows(false));
-    for (auto& event : events) cleanupOutput(std::move(event.rows));
     m_available_commands.clear();
     m_history.clear();
     m_history_contexts.clear();
@@ -816,24 +737,23 @@ void RpcConsoleModel::beginShutdown()
 {
     if (std::exchange(m_shutdown_started, true)) return;
     close();
-    if (auto shared = std::exchange(m_shared, {})) {
-        auto rpc = std::shared_ptr<execution::WorkerQueue>{shared->queues, &shared->queues->rpc};
-        auto priority = std::shared_ptr<execution::WorkerQueue>{shared->queues, &shared->queues->priority};
-        rpc->close();
-        priority->close();
-        const auto remaining = std::make_shared<std::atomic_size_t>(2);
-        const auto done = [remaining, drain = m_drain_state] {
-            if (remaining->fetch_sub(1) == 1) drain->finish();
-        };
-        rpc->whenDrained(done);
-        priority->whenDrained(done);
-    }
-    finishDrain();
+    auto rpc = std::exchange(m_rpc_queue, {});
+    auto priority = std::exchange(m_priority_queue, {});
+    if (!rpc && !priority) { finishDrain(); return; }
+    const QPointer<RpcConsoleModel> observer{this};
+    const auto remaining = std::make_shared<std::atomic_size_t>((rpc ? 1 : 0) + (priority ? 1 : 0));
+    const auto on_drained = [remaining, observer, post = m_post] {
+        if (remaining->fetch_sub(1) == 1) {
+            post([observer] { if (observer) observer->finishDrain(); });
+        }
+    };
+    if (rpc) { rpc->close(); rpc->whenDrained(on_drained); }
+    if (priority) { priority->close(); priority->whenDrained(on_drained); }
 }
 
 void RpcConsoleModel::finishDrain()
 {
-    if (!m_shutdown_started || m_drained || !m_drain_state->disposed) return;
+    if (!m_shutdown_started || m_drained) return;
     m_drained = true;
     Q_EMIT drained();
 }

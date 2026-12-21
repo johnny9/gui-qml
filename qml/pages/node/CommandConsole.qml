@@ -515,10 +515,10 @@ Page {
         }
     }
 
-    // Matching is owned by the background model. The view owns dismissal and
-    // keyboard selection; no full command-wallet list scan happens in JavaScript.
+    // Matching is owned by the model. The view owns dismissal and
+    // keyboard selection; no full command list scan happens in JavaScript.
     property bool completionDismissed: false
-    readonly property var filteredCommands: completionDismissed || ApplicationModels.rpcConsoleModel.completionBusy
+    readonly property var filteredCommands: completionDismissed
         ? [] : ApplicationModels.rpcConsoleModel.completionSuggestions
     property int autocompleteIndex: 0
     property bool completionSelected: false

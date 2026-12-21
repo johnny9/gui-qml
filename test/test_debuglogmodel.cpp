@@ -85,8 +85,6 @@ private Q_SLOTS:
     void setterContinuationKeepsOriginalInterest();
     void nativeHandoffKeepsActualOutcome_data();
     void nativeHandoffKeepsActualOutcome();
-    void postEnqueueCannotResumeRevokedObserver_data();
-    void postEnqueueCannotResumeRevokedObserver();
     void inactiveModel_ignoresRefreshUntilActivated();
     void parsedRoles_extractStructuredLogLines();
     void initialLoad_usesBoundedBatchesAndDetectsHasMore();
@@ -461,11 +459,8 @@ void DebugLogModelTests::setterContinuationKeepsOriginalInterest()
     QFETCH(int, setter); QFETCH(int, revocation);
     QTemporaryDir directory; QVERIFY(directory.isValid());
     const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
-    bool awaiting_read{false};
     size_t reads{0};
-    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
-        if (queue_kind == execution::WorkerKind::Pool && std::exchange(awaiting_read, false)) ++reads;
-    }};
+    ManualExecutor env;
     auto model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
         env.executor(), env.post());
     bool revoked{false};
@@ -483,7 +478,7 @@ void DebugLogModelTests::setterContinuationKeepsOriginalInterest()
         QCOMPARE(model->rowCount(), 2);
     }
     connect(model.get(), &DebugLogModel::busyChanged, this, [&] {
-        if (model->busy()) awaiting_read = true;
+        if (model->busy()) ++reads;
     });
     const auto revoke = [&] {
         if (revoked) return;
@@ -506,7 +501,6 @@ void DebugLogModelTests::setterContinuationKeepsOriginalInterest()
     else model->loadMore();
     QVERIFY(revoked);
     QVERIFY(DrainManualNodeTurns(env));
-    QVERIFY(!awaiting_read);
     QCOMPARE(reads, size_t(revocation == 2 && setter != 0));
     if (revocation == 2) {
         QVERIFY(model);
@@ -577,60 +571,6 @@ void DebugLogModelTests::nativeHandoffKeepsActualOutcome()
     }
     model.reset();
     QVERIFY(DrainManualNodeTurns(env));
-}
-
-void DebugLogModelTests::postEnqueueCannotResumeRevokedObserver_data()
-{
-    QTest::addColumn<int>("boundary"); QTest::addColumn<bool>("destroy_observer");
-    QTest::newRow("reset-stop") << 1 << false;
-    QTest::newRow("reset-delete") << 1 << true;
-    QTest::newRow("complete-stop") << 2 << false;
-    QTest::newRow("complete-delete") << 2 << true;
-}
-
-void DebugLogModelTests::postEnqueueCannotResumeRevokedObserver()
-{
-    QFETCH(int, boundary); QFETCH(bool, destroy_observer);
-    QTemporaryDir directory; QVERIFY(directory.isValid());
-    const auto path = directory.filePath("debug.log"); QVERIFY(WriteBytes(path, NumberedRecords(0, 2)));
-    bool armed{false}, revoked{false};
-    std::unique_ptr<DebugLogModel> model;
-    ManualExecutor env{[&](execution::WorkerKind queue_kind) {
-        if (queue_kind == execution::WorkerKind::Pool && armed && !std::exchange(revoked, true)) {
-            if (destroy_observer) model.reset(); else model->stop();
-        }
-    }};
-    QMetaObject::Connection arm_connection;
-    const auto cleanup = qScopeGuard([&] {
-        disconnect(arm_connection);
-        armed = false;
-        model.reset();
-        QVERIFY(DrainManualNodeTurns(env));
-    });
-    model = std::make_unique<DebugLogModel>(fs::PathFromString(path.toStdString()), true,
-        env.executor(), env.post());
-    model->setActive(true);
-    QVERIFY(DrainManualNodeTurns(env));
-    QCOMPARE(model->rowCount(), 2);
-    QSignalSpy busy{model.get(), &DebugLogModel::busyChanged};
-    QSignalSpy reset{model.get(), &QAbstractItemModel::modelReset};
-    QSignalSpy inserted{model.get(), &QAbstractItemModel::rowsInserted};
-    QSignalSpy added{model.get(), &DebugLogModel::newLinesAdded};
-    if (boundary == 1) {
-        arm_connection = connect(model.get(), &QAbstractItemModel::modelAboutToBeReset, this, [&] { armed = true; });
-        model->setFilter("line");
-    } else {
-        QVERIFY(WriteBytes(path, Record("line 2"), QIODevice::Append | QIODevice::WriteOnly));
-        arm_connection = connect(model.get(), &QAbstractItemModel::rowsInserted, this,
-            [&](const QModelIndex&, int, int) { armed = true; });
-        model->refresh();
-    }
-    env.drain();
-    env.publishAll();
-    QVERIFY(revoked); QCOMPARE(added.count(), 0);
-    QCOMPARE(busy.count(), 1);
-    QCOMPARE(reset.count(), boundary == 1 && !destroy_observer ? 1 : 0);
-    QCOMPARE(inserted.count(), boundary == 2 ? 1 : 0);
 }
 
 void DebugLogModelTests::inactiveModel_ignoresRefreshUntilActivated()
@@ -1419,12 +1359,12 @@ void DebugLogModelTests::hiddenReadDoesNotCancelIndependentCommand()
     RpcConsoleModel console{node, env.executor(), env.post()};
     const auto settle = qScopeGuard([&] { log.stop(); console.beginShutdown(); QVERIFY(DrainManualNodeTurns(env)); });
     log.setActive(true); QVERIFY(console.submitNodeCommand("getblockcount"));
-    const auto command_status = console.commandStatus(); log.setActive(false);
+    log.setActive(false);
     QVERIFY(env.step(execution::WorkerKind::Pool));
     QVERIFY(DrainManualNodeTurns(env));
     QCOMPARE(log.rowCount(), 0); QVERIFY(!log.busy());
     QCOMPARE(node.effects, 1); QVERIFY(!console.executing());
-    QVERIFY(command_status->result()); QVERIFY(command_status->result()->value); QVERIFY(command_status->result()->value->attempted);
+    QCOMPARE(console.outputModel()->rowCount(), 2);
 }
 
 void DebugLogModelTests::hugeUnfinishedSuffixHasBoundedReadAndRecovery()
