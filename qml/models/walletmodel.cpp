@@ -462,7 +462,7 @@ void WalletModel::initializeOpening(SharedWallet wallet)
                                        m_services.native_cleanup, m_services.io});
     m_approval_task = std::make_unique<execution::AsyncTask>(
         m_opening->actionPost(), std::function<void()>{}, guithread::ReliablePost(m_fee_read_services.post));
-    m_security->bind(m_opening, m_notification_bridge, [this] {
+    m_security->bind(m_opening, m_fee_read_services.post, [this] {
         return available() && !preparationBusy() && !sendBusy() && !signerApprovalBusy();
     });
     const auto started = m_opening->start(wallet.wallet, wallet.unload_handler);

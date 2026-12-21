@@ -4,7 +4,6 @@
 
 #include <key_io.h>
 #include <qml/localeformat.h>
-#include <qml/walletlist.h>
 #include <QDateTime>
 #include <QtTest/QtTest>
 
@@ -3539,51 +3538,67 @@ void WalletQmlControllerTests::closingCatalogQueuePreservesAcceptedCoreOutcome()
 void WalletQmlControllerTests::catalogRetiresAfterExecutorClosesWithReadPending()
 {
     ManualExecutor workers;
+    MockNode node;
     int reads{0}, disposed{0};
-    auto reader = std::make_shared<walletlist::Reader>(workers.executor(), [&] {
-        ++reads;
-        return walletlist::Reader::Directory{};
-    }, [] {});
-    reader->request(walletlist::Input{walletlist::Input::Kind::Directory});
+    struct CountingLoader final : FakeWalletLoader {
+        std::function<void()> on_list;
+        std::vector<std::pair<std::string, std::string>> listWalletDir() override
+        {
+            if (on_list) on_list();
+            return {};
+        }
+    } loader;
+    loader.on_list = [&] { ++reads; };
+    node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
+    WalletListModel model{node, workers.executor(), guithread::QueuedPost()};
+    model.listWalletDir();
     workers.executor().stopAndJoin();
     QVERIFY(workers.step(execution::WorkerKind::Pool));
     QCOMPARE(reads, 1);
-    reader->close();
-    reader->whenClosed([&] { ++disposed; });
+    model.close();
+    model.whenClosed([&] { ++disposed; });
     QCOMPARE(disposed, 0);
     workers.drain();
     QCOMPARE(disposed, 1);
-    QCOMPARE(reader->readResult().phase, walletlist::Phase::Stopped);
 }
 
 void WalletQmlControllerTests::shutdownDrainsRunningCatalogReadOnUtility()
 {
     execution::Executor executor{execution::Executor::Config{}};
+    MockNode node;
     QSemaphore reading, release, closed, disposed;
-    auto reader = std::make_shared<walletlist::Reader>(executor, [&] {
+    struct BlockingLoader final : FakeWalletLoader {
+        std::function<void()> on_list;
+        std::vector<std::pair<std::string, std::string>> listWalletDir() override
+        {
+            if (on_list) on_list();
+            return {};
+        }
+    } loader;
+    loader.on_list = [&] {
         reading.release();
         release.acquire();
-        return walletlist::Reader::Directory{};
-    }, [] {});
+    };
+    node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
+    WalletListModel model{node, executor, guithread::QueuedPost()};
     auto last_queue = executor.makeQueue(execution::WorkerKind::Priority);
     last_queue.whenDrained([&] { closed.release(); });
-    reader->whenClosed([&] { disposed.release(); });
-    reader->request(walletlist::Input{walletlist::Input::Kind::Directory});
+    model.whenClosed([&] { disposed.release(); });
+    model.listWalletDir();
     std::thread join;
     const auto finish = qScopeGuard([&] {
-        reader->close();
+        model.close();
         release.release();
         if (join.joinable()) join.join();
     });
     QVERIFY(reading.tryAcquire(1, 5000));
     join = std::thread([&] { executor.stopAndJoin(); });
     QVERIFY(closed.tryAcquire(1, 5000));
-    reader->close();
+    model.close();
     QCOMPARE(disposed.available(), 0);
     release.release();
     QVERIFY(disposed.tryAcquire(1, 5000));
     join.join();
-    QCOMPARE(reader->readResult().phase, walletlist::Phase::Stopped);
 }
 
 void WalletQmlControllerTests::injectedControllerServicesRejectPartialGraphBeforeAdmission()

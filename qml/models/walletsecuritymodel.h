@@ -5,8 +5,11 @@
 #ifndef BITCOIN_QML_MODELS_WALLETSECURITYMODEL_H
 #define BITCOIN_QML_MODELS_WALLETSECURITYMODEL_H
 
+#include <qml/asynctask.h>
+#include <qml/guithread.h>
 #include <qml/models/securityoperation.h>
 #include <qml/models/walletsecurityinterface.h>
+#include <qml/walletopening.h>
 #include <qml/walletsecurity.h>
 
 #include <QObject>
@@ -21,7 +24,7 @@ class WalletSecurityOperation : public SecurityOperation
     Q_OBJECT
 public:
     WalletSecurityOperation(std::shared_ptr<walletopening::Session> opening, Kind kind,
-                           std::shared_ptr<QObject> bridge, std::function<bool()> submitted,
+                           guithread::Post post, std::function<bool()> submitted,
                            QObject* parent = nullptr);
     QString operationId() const { return m_id; }
     bool canSubmit() const override;
@@ -36,12 +39,10 @@ public:
     bool cancel() override;
     void close();
 private:
-    void consume();
     const QString m_id;
     const std::shared_ptr<walletopening::Session> m_opening;
-    const std::shared_ptr<QObject> m_bridge;
     const std::function<bool()> m_start_guard;
-    std::shared_ptr<walletsecurity::Operation> m_owner;
+    execution::AsyncTask m_task;
     bool m_closed{false};
 };
 
@@ -59,7 +60,7 @@ public:
     explicit WalletSecurityModel(QObject* parent = nullptr) : WalletSecurityInterface(parent) {
         connect(this, &WalletSecurityModel::operationChanged, this, &WalletSecurityModel::capabilitiesChanged);
     }
-    void bind(std::shared_ptr<walletopening::Session> opening, std::shared_ptr<QObject> bridge,
+    void bind(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
               std::function<bool()> submitted);
     void observe(const walletopening::Metadata& metadata);
     void close();
@@ -81,7 +82,7 @@ private:
     bool canBegin() const;
     WalletSecurityOperation* begin(WalletSecurityOperation::Kind kind);
     std::shared_ptr<walletopening::Session> m_opening;
-    std::shared_ptr<QObject> m_bridge;
+    guithread::Post m_post;
     std::function<bool()> m_start_guard;
     QPointer<WalletSecurityOperation> m_active;
     unsigned int m_live_operations{0};

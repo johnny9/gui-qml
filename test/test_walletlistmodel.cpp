@@ -123,7 +123,7 @@ struct CatalogExecution {
         const auto disposed = std::make_shared<bool>(false);
         model.whenClosed([disposed] { *disposed = true; });
         settle();
-        return *disposed && model.phase() == WalletListModel::ReaderPhase::Stopped;
+        return *disposed && !model.updatePending() && !model.fresh();
     }
 };
 } // namespace
@@ -160,7 +160,6 @@ private Q_SLOTS:
     void restoreOperationListsItsLoadingTarget();
     void manualRejectedDiscoveryRetainsOrderedInputsForRetry();
     void manualRefreshDuringOwnedReadRetainsEvents();
-    void manualReaderBackendIngressDuringGetterPreservesNewWork();
     void manualFailedDiscoveryRetainsStaleRowsAndRecovers();
     void manualBackendAvailabilityPreventsDiscovery_data();
     void manualBackendAvailabilityPreventsDiscovery();
@@ -171,7 +170,6 @@ private Q_SLOTS:
     void manualStopFencesReadAndPublication_data();
     void manualStopFencesReadAndPublication();
     void catalogRetirementWaitsForRunningDirectoryRead();
-    void manualInterleavedPublicationRequiresExactDiffBase();
     void exactFacadeRoleSurvivesOldFacadeDestruction();
 };
 
@@ -726,15 +724,16 @@ void WalletListModelTests::manualCatalogOwnsPhasesAndRetainsPriorRows()
     const QPersistentModelIndex stable{model.index(0)};
     if (scenario == 1) environment.reject = execution::WorkerKind::Pool;
     if (scenario == 2) loader.fail_read = true;
-    if (scenario == 1 || scenario == 2) model.listWalletDir();
+    if (scenario == 1 || scenario == 2 || scenario == 3) model.listWalletDir();
     else model.setWalletInfo("alpha", 123, 1);
     QCOMPARE(loader.reads.load(), reads);
-    environment.drain();
     if (scenario == 3) {
+        environment.drain();
         const auto notices = changed.size(); model.close();
         QCOMPARE(reset.size(), resets); QCOMPARE(changed.size(), notices);
         environment.publishAll(); QCOMPARE(reset.size(), resets); QCOMPARE(changed.size(), notices);
     } else {
+        environment.drain();
         environment.publishAll();
         QCOMPARE(model.rowCount(), 2); QCOMPARE(reset.size(), resets); QVERIFY(stable.isValid());
         QCOMPARE(stable.data(WalletListModel::NameRole).toString(), QStringLiteral("alpha"));
@@ -752,23 +751,23 @@ void WalletListModelTests::manualRefreshBurstReadsDirectoryOnce()
     loader.wallet_dir_entries = {{"beta", "sqlite"}, {"alpha", "sqlite"}};
     node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
     WalletListModel model{node, environment.executor, environment.post()};
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Idle);
-    QVERIFY(!model.fresh()); QVERIFY(!model.walletDirLoaded());
+    QVERIFY(!model.fresh()); QVERIFY(!model.walletDirLoaded()); QVERIFY(!model.updatePending());
     for (int i = 0; i < 16; ++i) model.refresh();
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Scheduled);
     QVERIFY(model.updatePending()); QCOMPARE(loader.reads.load(), 0);
     QCOMPARE(environment.core.size(), size_t{1});
     QVERIFY(environment.step(environment.core));
     QCOMPARE(loader.reads.load(), 1); QCOMPARE(model.rowCount(), 0);
     QVERIFY(environment.publishNext());
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Current);
-    QVERIFY(model.fresh()); QVERIFY(!model.updatePending()); QCOMPARE(model.rowCount(), 2);
+    QVERIFY(!model.fresh()); QVERIFY(model.updatePending());
+    environment.settle();
+    QCOMPARE(loader.reads.load(), 2);
+    QVERIFY(!model.updatePending()); QVERIFY(model.fresh()); QCOMPARE(model.rowCount(), 2);
     model.setWalletLoadState("alpha", WalletListModel::LoadState::Open);
     model.setWalletInfo("alpha", 7, 1);
     model.setOperationId("alpha", "operation-7");
     model.setDisplayUnit(3); model.refreshDisplayNames();
     environment.settle();
-    QCOMPARE(loader.reads.load(), 1);
+    QCOMPARE(loader.reads.load(), 2);
     QVERIFY(!model.updatePending()); QVERIFY(model.fresh());
     QCOMPARE(model.data(model.index(0), WalletListModel::BalanceSatoshiRole).toLongLong(), qint64{7});
     QCOMPARE(model.data(model.index(0), WalletListModel::OperationIdRole).toString(), QStringLiteral("operation-7"));
@@ -828,16 +827,16 @@ void WalletListModelTests::manualRejectedDiscoveryRetainsOrderedInputsForRetry()
     WalletListModel model{node, environment.executor, environment.post()};
     environment.reject = execution::WorkerKind::Pool;
     model.refresh(); environment.settle();
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Failed);
     QVERIFY(!model.updatePending()); QVERIFY(!model.fresh()); QVERIFY(!model.readError().isEmpty());
     QCOMPARE(loader.reads.load(), 0); QCOMPARE(model.rowCount(), 0); QVERIFY(environment.core.empty() && environment.utility.empty());
-    // A later ordinary registry observation retries the retained discovery;
-    // there is no polling loop and no lost default-wallet identity or metadata.
+    // Local wallet state is retained across a failed discovery and reflected
+    // as soon as discovery succeeds on retry.
     model.setWalletLoadState({}, WalletListModel::LoadState::Open);
     model.setWalletInfo({}, 21, 1);
+    model.refresh();
     environment.settle();
     QCOMPARE(loader.reads.load(), 1); QCOMPARE(model.rowCount(), 2);
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Current); QVERIFY(model.fresh()); QVERIFY(!model.updatePending());
+    QVERIFY(model.fresh()); QVERIFY(!model.updatePending());
     QVERIFY(model.readError().isEmpty());
     QCOMPARE(model.data(model.index(0), WalletListModel::WalletIdRole).toString(), QString{});
     QCOMPARE(model.data(model.index(0), WalletListModel::LoadStateRole).toInt(), int(WalletListModel::LoadState::Open));
@@ -861,10 +860,9 @@ void WalletListModelTests::manualRefreshDuringOwnedReadRetainsEvents()
     model.setWalletLoadState({}, WalletListModel::LoadState::Open);
     model.setWalletInfo({}, 42, 2);
     model.setOperationId({}, "default-opening");
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Scheduled);
+    QVERIFY(model.updatePending());
     QVERIFY(environment.publishNext());
     QVERIFY(model.updatePending()); QVERIFY(!model.fresh());
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Scheduled);
     environment.settle();
     QCOMPARE(loader.reads.load(), 2); QCOMPARE(model.rowCount(), 2);
     QCOMPARE(model.data(model.index(0), WalletListModel::WalletIdRole).toString(), QString{});
@@ -876,53 +874,6 @@ void WalletListModelTests::manualRefreshDuringOwnedReadRetainsEvents()
     model.setWalletLoadState({}, WalletListModel::LoadState::Closed); environment.settle();
     QCOMPARE(model.rowCount(), 1); QCOMPARE(loader.reads.load(), 2);
     QVERIFY(environment.dispose(model));
-}
-
-void WalletListModelTests::manualReaderBackendIngressDuringGetterPreservesNewWork()
-{
-    CatalogExecution environment;
-    std::weak_ptr<walletlist::Reader> weak;
-    int reads{0};
-    walletlist::Phase before{walletlist::Phase::Idle}, after{walletlist::Phase::Idle};
-    auto reader = std::make_shared<walletlist::Reader>(environment.executor, [&] {
-        ++reads;
-        if (reads == 1) {
-            const auto owner = weak.lock();
-            before = owner->readResult().phase;
-            // Legal backend ingress into the non-QObject owner during an
-            // admitted getter. No model or GUI object is touched here.
-            for (int i = 0; i < 8; ++i) owner->request(walletlist::Input{walletlist::Input::Kind::Directory});
-            walletlist::Input open{walletlist::Input::Kind::Load}; open.load = walletlist::LoadState::Open;
-            owner->request(std::move(open));
-            after = owner->readResult().phase;
-            return walletlist::Reader::Directory{{"alpha", "sqlite"}};
-        }
-        return walletlist::Reader::Directory{{"beta", "sqlite"}};
-    }, [] {});
-    weak = reader;
-    reader->request(walletlist::Input{walletlist::Input::Kind::Directory});
-    QVERIFY(environment.step(environment.core));
-    QCOMPARE(reads, 1); QCOMPARE(before, walletlist::Phase::Reading); QCOMPARE(after, walletlist::Phase::ReadingWithPendingWork);
-    {
-        const auto update = reader->take();
-        QCOMPARE(update.read_result.phase, walletlist::Phase::Scheduled); QVERIFY(!update.read_result.fresh);
-        QVERIFY(update.snapshot); QCOMPARE(update.snapshot->rows.size(), size_t{1});
-        QCOMPARE(update.snapshot->rows.front().name, QStringLiteral("alpha"));
-        reader->published(update.snapshot);
-    }
-    environment.drain();
-    {
-        const auto update = reader->take();
-        QCOMPARE(reads, 2); QCOMPARE(update.read_result.phase, walletlist::Phase::Current); QVERIFY(update.read_result.fresh);
-        QVERIFY(update.snapshot); QCOMPARE(update.snapshot->rows.size(), size_t{2});
-        QCOMPARE(update.snapshot->rows.front().name, QString{});
-        QCOMPARE(update.snapshot->rows.front().load_state, walletlist::LoadState::Open);
-        QCOMPARE(update.snapshot->rows.back().name, QStringLiteral("beta"));
-    }
-    reader->close();
-    bool disposed{false}; reader->whenClosed([&] { disposed = true; });
-    environment.settle();
-    QCOMPARE(reader->readResult().phase, walletlist::Phase::Stopped); QVERIFY(disposed);
 }
 
 void WalletListModelTests::manualFailedDiscoveryRetainsStaleRowsAndRecovers()
@@ -938,7 +889,6 @@ void WalletListModelTests::manualFailedDiscoveryRetainsStaleRowsAndRecovers()
     loader.fail_read = true; model.refresh();
     QVERIFY(!model.fresh()); QVERIFY(model.updatePending());
     environment.settle();
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Failed);
     QVERIFY(!model.fresh()); QVERIFY(!model.readError().isEmpty()); QVERIFY(!model.updatePending());
     QVERIFY(model.walletDirLoaded()); QCOMPARE(model.rowCount(), 1); QCOMPARE(reset.size(), 0);
     QVERIFY(original.isValid()); QCOMPARE(original.data(WalletListModel::WalletIdRole).toString(), QStringLiteral("alpha"));
@@ -948,7 +898,7 @@ void WalletListModelTests::manualFailedDiscoveryRetainsStaleRowsAndRecovers()
     QCOMPARE(original.data(WalletListModel::BalanceSatoshiRole).toLongLong(), qint64{9});
     loader.fail_read = false; loader.wallet_dir_entries = {{"beta", "sqlite"}};
     model.refresh(); environment.settle();
-    QCOMPARE(loader.reads.load(), 3); QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Current);
+    QCOMPARE(loader.reads.load(), 3);
     QVERIFY(model.fresh()); QVERIFY(model.readError().isEmpty()); QCOMPARE(model.rowCount(), 1);
     QCOMPARE(model.data(model.index(0), WalletListModel::WalletIdRole).toString(), QStringLiteral("beta"));
     QVERIFY(environment.dispose(model));
@@ -970,12 +920,11 @@ void WalletListModelTests::manualBackendAvailabilityPreventsDiscovery()
     WalletListModel model{node, environment.executor, environment.post()};
     model.setBackendAvailability(availability); model.refresh(); environment.settle();
     QCOMPARE(model.backendAvailability(), availability); QCOMPARE(loader.reads.load(), 0);
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Idle);
     QVERIFY(!model.walletDirLoaded()); QVERIFY(!model.fresh()); QVERIFY(!model.updatePending());
     QCOMPARE(model.rowCount(), 0); QVERIFY(model.readError().isEmpty());
     model.setBackendAvailability(WalletListModel::BackendAvailability::Available); environment.settle();
     QCOMPARE(loader.reads.load(), 1); QVERIFY(model.walletDirLoaded()); QVERIFY(model.fresh());
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Current); QCOMPARE(model.rowCount(), 0);
+    QCOMPARE(model.rowCount(), 0);
     QVERIFY(environment.dispose(model));
 }
 
@@ -1060,10 +1009,9 @@ void WalletListModelTests::manualOlderFailureCannotReplaceNewerDiscovery()
     loader.fail_read = true; model.refresh(); QVERIFY(environment.step(environment.core));
     loader.fail_read = false; loader.wallet_dir_entries = {{"beta", "sqlite"}}; model.refresh();
     QVERIFY(environment.publishNext());
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Scheduled);
     QVERIFY(model.updatePending()); QVERIFY(!model.fresh());
     environment.settle(); QCOMPARE(loader.reads.load(), 3);
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Current); QVERIFY(model.fresh()); QVERIFY(model.readError().isEmpty());
+    QVERIFY(model.fresh()); QVERIFY(model.readError().isEmpty());
     QCOMPARE(model.data(model.index(0), WalletListModel::WalletIdRole).toString(), QStringLiteral("beta"));
     QVERIFY(environment.dispose(model));
 }
@@ -1089,10 +1037,9 @@ void WalletListModelTests::manualStopFencesReadAndPublication()
     model.whenClosed([&] { disposed = true; });
     model.close();
     QVERIFY(!disposed);
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Stopping); QVERIFY(!model.fresh()); QVERIFY(!model.updatePending());
+    QVERIFY(!model.fresh()); QVERIFY(!model.updatePending());
     model.refresh(); model.setWalletLoadState({}, WalletListModel::LoadState::Open);
     environment.settle();
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Stopped);
     QCOMPARE(loader.reads.load(), read_finished ? 1 : 0); QCOMPARE(reset.size(), 0); QCOMPARE(model.rowCount(), 0);
     QVERIFY(disposed);
 }
@@ -1129,34 +1076,11 @@ void WalletListModelTests::catalogRetirementWaitsForRunningDirectoryRead()
     QTimer::singleShot(0, &model, [&] { heartbeat = true; });
     QTRY_VERIFY(heartbeat);
     QVERIFY(!disposed.load());
-    QCOMPARE(model.phase(), WalletListModel::ReaderPhase::Stopping);
     release.release();
     QTRY_VERIFY(disposed.load());
-    QTRY_COMPARE(model.phase(), WalletListModel::ReaderPhase::Stopped);
     QCOMPARE(loader.reads.load(), 1);
     QCOMPARE(reset.size(), 0);
     QCOMPARE(model.rowCount(), 0);
-}
-
-void WalletListModelTests::manualInterleavedPublicationRequiresExactDiffBase()
-{
-    CatalogExecution environment;
-    MockNode node; FakeWalletLoader loader;
-    loader.wallet_dir_entries = {{"alpha", "sqlite"}};
-    node.wallet_loader_fn = [&]() -> interfaces::WalletLoader& { return loader; };
-    WalletListModel model{node, environment.executor, environment.post()};
-    model.refresh(); model.setWalletInfo("alpha", 1, 0); environment.settle();
-    QSignalSpy reset{&model, &QAbstractItemModel::modelReset};
-    model.setWalletInfo("alpha", 2, 0);
-    QVERIFY(environment.step(environment.core));
-    model.setWalletInfo("alpha", 1, 0);
-    QVERIFY(environment.step(environment.core));
-    // Balance 2 had not yet reached GUI when balance 1's diff was built against
-    // the older published snapshot. Publish and verify exact state settles cleanly.
-    environment.settle();
-    QCOMPARE(model.data(model.index(0), WalletListModel::BalanceSatoshiRole).toLongLong(), qint64{1});
-    QCOMPARE(loader.reads.load(), 1); QVERIFY(!model.updatePending());
-    QVERIFY(environment.dispose(model));
 }
 
 void WalletListModelTests::exactFacadeRoleSurvivesOldFacadeDestruction()

@@ -29,10 +29,15 @@ QString ErrorText(walletsecurity::Error error)
 } // namespace
 
 WalletSecurityOperation::WalletSecurityOperation(std::shared_ptr<walletopening::Session> opening, Kind kind,
-                                             std::shared_ptr<QObject> bridge, std::function<bool()> submitted,
+                                             guithread::Post post, std::function<bool()> submitted,
                                              QObject* parent)
-    : SecurityOperation(kind, parent), m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
-      m_opening(std::move(opening)), m_bridge(std::move(bridge)), m_start_guard(std::move(submitted))
+    : SecurityOperation(kind, parent),
+      m_id(QUuid::createUuid().toString(QUuid::WithoutBraces)),
+      m_opening(std::move(opening)),
+      m_start_guard(std::move(submitted)),
+      m_task(m_opening ? m_opening->actionPost() : execution::AsyncTask::PostWorker{},
+             std::function<void()>{},
+             post ? std::move(post) : guithread::QueuedPost())
 {
 }
 
@@ -54,17 +59,41 @@ bool WalletSecurityOperation::submitCredentials(const QString& prompt, const QSt
     }
     const QPointer<WalletSecurityOperation> observer{this};
     const auto kind = this->kind() == Kind::Encrypt ? walletsecurity::Kind::Encrypt : walletsecurity::Kind::ChangePassphrase;
-    m_owner = std::make_shared<walletsecurity::Operation>(m_opening, kind,
-        [bridge = m_bridge, observer] {
-            QMetaObject::invokeMethod(bridge.get(), [observer] { if (observer) observer->consume(); }, Qt::QueuedConnection);
-        });
-    // Pending before the start: a reentrant submit is refused. Even transport
-    // rejection owns a definite outcome, reported later by consume().
+    // Pending before the start: a reentrant submit is refused.
     publish(Phase::Pending);
     if (!observer) return false;
-    const auto submitted = m_owner->start({kind, {}, {}, std::move(captured_current.input),
-                                          std::move(captured_replacement.input), std::move(captured_confirmation.input)});
-    return bool(submitted);
+    walletsecurity::Request request{kind, {}, {}, std::move(captured_current.input),
+                                    std::move(captured_replacement.input), std::move(captured_confirmation.input)};
+    const bool submitted = m_task.tryRun(
+        [opening = m_opening, request = std::move(request)]() mutable {
+            return opening->withWallet([request = std::move(request)](interfaces::Wallet& wallet) mutable {
+                return walletsecurity::Execute(wallet, std::move(request));
+            });
+        },
+        [observer, opening = m_opening](walletsecurity::Result result) {
+            if (!observer || observer->terminal()) return;
+            const auto outcome = result.error == walletsecurity::Error::None ? Phase::Succeeded
+                : result.error == walletsecurity::Error::Uncertain ? Phase::Uncertain : Phase::Failed;
+            // Refresh Session's sole status check stream instead of overwriting newer RPC state.
+            opening->refreshMetadata();
+            observer->publish(outcome, ErrorText(result.error));
+        },
+        [observer, opening = m_opening](std::exception_ptr error) {
+            if (!observer || observer->terminal()) return;
+            auto code = walletsecurity::Error::Uncertain;
+            try {
+                std::rethrow_exception(error);
+            } catch (const execution::NotStarted&) {
+                code = walletsecurity::Error::Rejected;
+            } catch (...) {
+            }
+            opening->refreshMetadata();
+            observer->publish(code == walletsecurity::Error::Uncertain ? Phase::Uncertain : Phase::Failed, ErrorText(code));
+        });
+    if (!submitted && observer && !observer->terminal()) {
+        publish(Phase::Failed, ErrorText(walletsecurity::Error::Rejected));
+    }
+    return submitted;
 }
 
 bool WalletSecurityOperation::cancel()
@@ -80,25 +109,12 @@ void WalletSecurityOperation::close()
     if (!cancel()) Q_EMIT changed();
 }
 
-void WalletSecurityOperation::consume()
-{
-    if (!m_owner || terminal()) return;
-    const auto result = m_owner->result();
-    if (!result) return;
-    const auto outcome = result->error == walletsecurity::Error::None ? Phase::Succeeded
-        : result->error == walletsecurity::Error::Uncertain ? Phase::Uncertain : Phase::Failed;
-    // An operation's sampled lock result is historical. Refresh Session's sole
-    // status check stream on every outcome instead of overwriting newer RPC state.
-    m_opening->refreshMetadata();
-    publish(outcome, ErrorText(result->error));
-}
-
-void WalletSecurityModel::bind(std::shared_ptr<walletopening::Session> opening, std::shared_ptr<QObject> bridge,
+void WalletSecurityModel::bind(std::shared_ptr<walletopening::Session> opening, guithread::Post post,
                              std::function<bool()> submitted)
 {
     if (m_opening || m_closed) return;
     m_opening = std::move(opening);
-    m_bridge = std::move(bridge);
+    m_post = std::move(post);
     m_start_guard = std::move(submitted);
 }
 
@@ -165,7 +181,7 @@ WalletSecurityOperation* WalletSecurityModel::begin(WalletSecurityOperation::Kin
     if (!canBegin()) return nullptr;
     const QPointer<WalletSecurityModel> observer{this};
     const QPointer<WalletSecurityOperation> previous{m_active};
-    auto* operation = new WalletSecurityOperation(m_opening, kind, m_bridge, m_start_guard, this);
+    auto* operation = new WalletSecurityOperation(m_opening, kind, m_post, m_start_guard, this);
     ++m_live_operations;
     connect(operation, &QObject::destroyed, this, [this] { --m_live_operations; Q_EMIT capabilitiesChanged(); });
     m_active = operation;

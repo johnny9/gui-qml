@@ -4,7 +4,8 @@
 
 #include <qml/walletsecurity.h>
 
-#include <utility>
+#include <interfaces/wallet.h>
+#include <wallet/types.h>
 
 namespace walletsecurity {
 std::optional<Error> Validate(Kind kind, bool current_empty, bool replacement_empty)
@@ -22,9 +23,12 @@ Result Execute(interfaces::Wallet& wallet, Request request)
         if (request.captured_current) request.current = secretinput::Materialize(request.captured_current);
         if (request.captured_replacement) request.replacement = secretinput::Materialize(request.captured_replacement);
         if (request.captured_confirmation) confirmation = secretinput::Materialize(request.captured_confirmation);
-        request.captured_current.reset(); request.captured_replacement.reset();
+        request.captured_current.reset();
+        request.captured_replacement.reset();
         request.captured_confirmation.reset();
-    } catch (const secretinput::Failure&) { return {Error::Rejected}; }
+    } catch (const secretinput::Failure&) {
+        return {Error::Rejected};
+    }
     if (const auto error = Validate(request.kind, request.current.empty(), request.replacement.empty())) return {*error};
     if (confirmation_required && confirmation != request.replacement) return {Error::ConfirmationMismatch};
     confirmation.clear();
@@ -41,37 +45,5 @@ Result Execute(interfaces::Wallet& wallet, Request request)
     request.current.clear();
     request.replacement.clear();
     return {error, wallet.isCrypted(), wallet.isLocked(), true};
-}
-
-execution::SubmitResult Operation::start(Request request)
-{
-    {
-        std::lock_guard lock{m_mutex};
-        if (std::exchange(m_started, true) || request.kind != m_kind) return {execution::Rejection::Invalid};
-    }
-    const auto self = shared_from_this();
-    const auto submitted = m_opening->read([request = std::move(request)](interfaces::Wallet& wallet) mutable {
-        return Execute(wallet, std::move(request));
-    }, [self](Result result) { self->complete(std::move(result)); },
-       [self](std::exception_ptr error) {
-           try { std::rethrow_exception(error); }
-           catch (const execution::NotStarted&) { self->complete({Error::Rejected}); }
-           catch (...) { self->complete({Error::Uncertain}); }
-       }, execution::WorkClass::Action);
-    if (!submitted) complete({Error::Rejected});
-    return submitted;
-}
-
-std::optional<Result> Operation::result() const
-{
-    std::lock_guard lock{m_mutex};
-    return m_result;
-}
-
-void Operation::complete(Result result)
-{
-    const auto lifetime = shared_from_this();
-    { std::lock_guard lock{m_mutex}; if (m_result) return; m_result = std::move(result); }
-    try { m_notify(); } catch (...) {}
 }
 } // namespace walletsecurity

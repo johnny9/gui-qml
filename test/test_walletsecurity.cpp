@@ -61,7 +61,7 @@ struct Fixture {
         } while (!commands.quiescent() || !cleanup_queue.quiescent());
     }
 };
-}
+} // namespace
 
 class WalletSecurityTests : public QObject
 {
@@ -71,7 +71,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         model.observe(walletopening::Metadata{});
         QCOMPARE(model.observedState(), WalletSecurityModel::ObservedState::Unencrypted);
         auto* cancelled = model.beginEncryption(); QVERIFY(cancelled);
@@ -111,7 +111,7 @@ private Q_SLOTS:
         QFETCH(QString, replacement); QFETCH(QString, confirmation);
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, replacement, confirmation));
         QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Pending);
@@ -127,7 +127,7 @@ private Q_SLOTS:
         Fixture f;
         f.wallet->encrypted = true; f.wallet->locked = false;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         walletopening::Metadata observed; observed.encrypted = true;
         model.observe(observed);
         auto* operation = model.beginPassphraseChange(); QVERIFY(operation);
@@ -150,7 +150,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
         model.close(); f.session->dispose();
@@ -165,7 +165,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         f.session->close();
         QVERIFY(!operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
@@ -176,7 +176,7 @@ private Q_SLOTS:
     {
         Fixture f;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         for (int i = 0; i < 128; ++i) {
             auto* operation = model.beginEncryption(); QVERIFY(operation); QVERIFY(operation->cancel());
         }
@@ -189,7 +189,7 @@ private Q_SLOTS:
     {
         Fixture f; f.wallet->throw_after_effect = true;
         WalletSecurityModel model;
-        model.bind(f.session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
         auto* operation = model.beginEncryption(); QVERIFY(operation);
         QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
         f.commands.drain(); QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
@@ -203,9 +203,9 @@ private Q_SLOTS:
     {
         struct State {
             QSemaphore entered, release;
-            std::atomic<int> metadata{0}, outcomes{0};
+            std::atomic<int> metadata{0};
             std::atomic<bool> encrypted{false}, matching_secret{false};
-            std::atomic<QThread*> effect_thread{nullptr}, outcome_thread{nullptr}, destruction_thread{nullptr};
+            std::atomic<QThread*> effect_thread{nullptr}, destruction_thread{nullptr};
         };
         struct RealWallet final : StubWallet {
             explicit RealWallet(std::shared_ptr<State> value) : state(std::move(value)) {}
@@ -236,11 +236,12 @@ private Q_SLOTS:
         auto native = std::make_shared<RealWallet>(state);
         QVERIFY(session->start(native));
         QTRY_VERIFY(state->metadata.load() > 0);
-        auto operation = std::make_shared<walletsecurity::Operation>(session, Kind::Encrypt, [state] {
-            state->outcome_thread = QThread::currentThread(); ++state->outcomes;
-        });
-        auto captured = secretinput::Capture(QString(40'000, QChar{'p'})); QVERIFY(captured);
-        QVERIFY(operation->start({Kind::Encrypt, {}, {}, {}, captured.input})); captured.input.reset();
+        WalletSecurityModel model;
+        model.bind(session, guithread::QueuedPost(), [] { return true; });
+        model.observe(walletopening::Metadata{});
+        auto* operation = model.beginEncryption(); QVERIFY(operation);
+        const QString big_secret(40'000, QChar{'p'});
+        QVERIFY(operation->submitCredentials(operation->operationId(), {}, big_secret, big_secret));
         QTRY_VERIFY(state->entered.available() > 0);
         QVERIFY(state->entered.tryAcquire());
         QVERIFY(state->effect_thread.load() != qApp->thread());
@@ -249,15 +250,12 @@ private Q_SLOTS:
         QMetaObject::invokeMethod(qApp, [&] { heartbeat = true; }, Qt::QueuedConnection);
         QTRY_VERIFY(heartbeat);
         QVERIFY(!stopped->load());
-        QCOMPARE(state->outcomes.load(), 0);
         QVERIFY(!state->destruction_thread.load());
         state->release.release();
         QTRY_VERIFY(stopped->load());
-        QCOMPARE(state->outcomes.load(), 1);
         QVERIFY(state->matching_secret.load());
-        QVERIFY(state->outcome_thread.load() != qApp->thread());
         QVERIFY(state->destruction_thread.load() && state->destruction_thread.load() != qApp->thread());
-        QVERIFY(operation->result() && operation->result()->error == Error::None);
+        QTRY_COMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
     }
     void directSessionCapturesCredentialsAfterLegacySchedulerCloses()
     {
@@ -270,7 +268,7 @@ private Q_SLOTS:
         worker.drain();
 
         WalletSecurityModel model;
-        model.bind(session, guithread::MakeGuiObject(), [] { return true; });
+        model.bind(session, guithread::QueuedPost(), [] { return true; });
         model.observe(walletopening::Metadata{});
         auto* operation = model.beginEncryption();
         QVERIFY(operation);
@@ -295,40 +293,6 @@ private Q_SLOTS:
         QCOMPARE(wallet->encryptions, 1);
         QVERIFY(worker.quiescent());
     }
-
-    void securityOutcomeWaitsForCoreThenDomain()
-    {
-        Fixture f;
-        int notices{0};
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [&] { ++notices; });
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        QCOMPARE(f.wallet->encryptions, 0);
-        QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Pool));
-        QCOMPARE(f.wallet->encryptions, 1);
-        QVERIFY(f.wallet->encrypted);
-        QCOMPARE(notices, 0);
-        QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Priority));
-        QCOMPARE(notices, 1);
-        const auto result = operation->result();
-        QVERIFY(result && result->error == Error::None && result->state_known && result->encrypted && result->locked);
-    }
-    void throwingPublicationKeepsActualOutcomeAndDoesNotStrandDomain()
-    {
-        Fixture f; QVERIFY(f.commands.quiescent());
-        bool fail{true}; int notices{0};
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [&] {
-            ++notices; if (fail) throw std::runtime_error{"GUI post rejected"};
-        });
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        QVERIFY(f.commands.step(WorkerKind::Pool)); QCOMPARE(f.wallet->encryptions, 1); QVERIFY(!operation->result());
-        QVERIFY(f.commands.step(WorkerKind::Priority)); f.commands.drain();
-        const auto result = operation->result(); QVERIFY(result); QCOMPARE(result->error, Error::None);
-        QVERIFY(result->state_known); QVERIFY(result->encrypted);
-        QVERIFY(f.commands.quiescent());
-        QCOMPARE(notices, 1); QCOMPARE(f.wallet->encryptions, 1);
-    }
     void validationAndTypedBackendErrors_data()
     {
         QTest::addColumn<int>("kind"); QTest::addColumn<QString>("current"); QTest::addColumn<QString>("replacement");
@@ -345,65 +309,42 @@ private Q_SLOTS:
     void validationAndTypedBackendErrors()
     {
         QFETCH(int, kind); QFETCH(QString, current); QFETCH(QString, replacement); QFETCH(bool, no_keys); QFETCH(int, error); QFETCH(int, calls);
-        Fixture f; f.wallet->no_keys = no_keys;
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, static_cast<Kind>(kind), [] {});
+        Wallet wallet; wallet.no_keys = no_keys;
         const QByteArray old = current.toUtf8(), next = replacement.toUtf8();
-        QVERIFY(operation->start({static_cast<Kind>(kind), SecureString{old.constData()}, SecureString{next.constData()}}));
-        f.commands.drain();
-        QVERIFY(operation->result());
-        QCOMPARE(int(operation->result()->error), error);
-        QCOMPARE(f.wallet->encryptions + f.wallet->changes, calls);
-    }
-    void duplicateStartNeverDuplicatesEffect()
-    {
-        Fixture f;
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        QCOMPARE(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}).rejection, execution::Rejection::Invalid);
-        f.commands.drain();
-        QCOMPARE(f.wallet->encryptions, 1);
+        const auto result = walletsecurity::Execute(wallet, {static_cast<Kind>(kind), SecureString{old.constData()}, SecureString{next.constData()}});
+        QCOMPARE(int(result.error), error);
+        QCOMPARE(wallet.encryptions + wallet.changes, calls);
     }
     void acceptedSecurityEffectSurvivesCloseBeforeExecution()
     {
         Fixture f;
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
+        WalletSecurityModel model;
+        model.bind(f.session, guithread::QueuedPost(), [] { return true; });
+        auto* operation = model.beginEncryption(); QVERIFY(operation);
+        QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
         f.session->stop(true, {});
         QVERIFY(!f.cleanup_queue.step(WorkerKind::Priority));
         QVERIFY(f.commands.step(WorkerKind::Pool));
         QCOMPARE(f.wallet->encryptions, 1);
         QCOMPARE(f.wallet->removals, 0);
-        QVERIFY(!f.cleanup_queue.step(WorkerKind::Priority));
-        QVERIFY(f.commands.step(WorkerKind::Priority));
-        QVERIFY(operation->result() && operation->result()->error == Error::None);
         f.commands.drain();
         f.cleanup_queue.drain();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+        QCOMPARE(operation->phase(), WalletSecurityOperation::Phase::Succeeded);
         QCOMPARE(f.wallet->removals, 1);
     }
-    void lostViewCannotAbandonAdmittedEffectOrOutcome()
+    void lostViewCannotAbandonAdmittedEffect()
     {
         Fixture f;
-        int notifications{0};
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [&] { ++notifications; });
-        const std::weak_ptr<walletsecurity::Operation> weak{operation};
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        operation.reset();
+        {
+            WalletSecurityModel model;
+            model.bind(f.session, guithread::QueuedPost(), [] { return true; });
+            auto* operation = model.beginEncryption(); QVERIFY(operation);
+            QVERIFY(operation->submitCredentials(operation->operationId(), {}, "replacement", "replacement"));
+        }
         f.session->stop(false, {});
-        QVERIFY(!weak.expired());
         f.commands.drain(); f.cleanup_queue.drain();
-        QCOMPARE(f.wallet->encryptions, 1);
-        QCOMPARE(notifications, 1);
-        QVERIFY(weak.expired());
-    }
-    void uncertainPostEffectFailureIsRetainedAndNeverReplayed()
-    {
-        Fixture f; f.wallet->throw_after_effect = true;
-        auto operation = std::make_shared<walletsecurity::Operation>(f.session, Kind::Encrypt, [] {});
-        QVERIFY(operation->start({Kind::Encrypt, {}, SecureString{"replacement"}}));
-        f.commands.drain();
-        QVERIFY(f.wallet->encrypted);
-        QVERIFY(operation->result() && operation->result()->error == Error::Uncertain);
-        f.commands.drain();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
         QCOMPARE(f.wallet->encryptions, 1);
     }
 };
