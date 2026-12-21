@@ -234,7 +234,9 @@ void PeerListProxyModel::setSortAscending(bool value)
 void PeerListProxyModel::setSearchText(const QString& value)
 {
     if (m_search_text == value || m_closed) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
+#endif
     m_search_text = value;
     m_trimmed_search = value.trimmed();
     m_displayed_id_search.clear();
@@ -247,7 +249,11 @@ void PeerListProxyModel::setSearchText(const QString& value)
         const auto id = numeric ? digits.toLongLong(&valid) : -1;
         if (valid && id >= 0) m_displayed_id_search = QString::number(id);
     }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    invalidateRowsFilter();
+#endif
     Q_EMIT searchTextChanged(value);
     Q_EMIT snapshotReady();
 }
@@ -255,9 +261,14 @@ void PeerListProxyModel::setSearchText(const QString& value)
 void PeerListProxyModel::setDirectionFilters(const QStringList& value)
 {
     if (m_direction_filters == value || m_closed) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_direction_filters = value;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_direction_filters = value;
+    invalidateRowsFilter();
+#endif
     Q_EMIT directionFiltersChanged(value);
     Q_EMIT snapshotReady();
 }
@@ -265,9 +276,14 @@ void PeerListProxyModel::setDirectionFilters(const QStringList& value)
 void PeerListProxyModel::setConnectionTypeFilters(const QStringList& value)
 {
     if (m_connection_type_filters == value || m_closed) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_connection_type_filters = value;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_connection_type_filters = value;
+    invalidateRowsFilter();
+#endif
     Q_EMIT connectionTypeFiltersChanged(value);
     Q_EMIT snapshotReady();
 }
@@ -275,9 +291,14 @@ void PeerListProxyModel::setConnectionTypeFilters(const QStringList& value)
 void PeerListProxyModel::setNetworkFilters(const QStringList& value)
 {
     if (m_network_filters == value || m_closed) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_network_filters = value;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_network_filters = value;
+    invalidateRowsFilter();
+#endif
     Q_EMIT networkFiltersChanged(value);
     Q_EMIT snapshotReady();
 }
@@ -285,9 +306,14 @@ void PeerListProxyModel::setNetworkFilters(const QStringList& value)
 void PeerListProxyModel::setTransportFilters(const QStringList& value)
 {
     if (m_transport_filters == value || m_closed) return;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_transport_filters = value;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
+#else
+    m_transport_filters = value;
+    invalidateRowsFilter();
+#endif
     Q_EMIT transportFiltersChanged(value);
     Q_EMIT snapshotReady();
 }
